@@ -461,16 +461,13 @@ def fast_hadamard_transform(x: np.ndarray) -> np.ndarray:
     Apply fast Hadamard transform in O(n log n) time.
     
     Uses the recursive structure of Hadamard matrices for efficiency.
+    Input must have dimension that is a power of 2.
     """
     n = x.shape[-1]
     
-    # Pad to power of 2 if necessary
+    # Verify input is power of 2
     if (n & (n - 1)) != 0:
-        next_pow2 = 1 << (n - 1).bit_length()
-        x_padded = np.zeros(x.shape[:-1] + (next_pow2,), dtype=x.dtype)
-        x_padded[..., :n] = x
-        x = x_padded
-        n = next_pow2
+        raise ValueError(f"Hadamard transform requires power-of-2 dimension, got {n}")
     
     result = x.copy()
     
@@ -487,7 +484,7 @@ def fast_hadamard_transform(x: np.ndarray) -> np.ndarray:
     # Normalize
     result /= np.sqrt(n)
     
-    return result[..., :x.shape[-1]] if x.shape[-1] != n else result
+    return result
 
 
 # =============================================================================
@@ -683,8 +680,18 @@ class V12Engine:
         """Apply or reverse rotation."""
         if self.use_hadamard:
             # Hadamard is its own inverse (up to scaling)
-            result = fast_hadamard_transform(X)
-            return result
+            # Ensure input is power of 2 for Hadamard
+            n = X.shape[-1]
+            if (n & (n - 1)) != 0:
+                # Pad to next power of 2
+                next_pow2 = 1 << (n - 1).bit_length()
+                X_padded = np.zeros(X.shape[:-1] + (next_pow2,), dtype=X.dtype)
+                X_padded[..., :n] = X
+                result = fast_hadamard_transform(X_padded)
+                return result[..., :n]
+            else:
+                result = fast_hadamard_transform(X)
+                return result
         elif self._rotation_matrix is not None:
             if inverse:
                 return X @ self._rotation_matrix.T
