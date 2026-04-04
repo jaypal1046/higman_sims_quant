@@ -876,7 +876,10 @@ def _search_target_engine_asymmetric(
     # Asymmetric parameter ranges
     if role == 'key':
         stage_range = range(2, max_stages + 1)
-        qjl_fracs = (0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375)
+        # Reduced QJL fractions: Real KV residuals are highly structured, not random.
+        # High QJL rank adds sign bits but if random projection doesn't align with
+        # residual error directions, it adds noise rather than correction.
+        qjl_fracs = (0.0, 0.03125, 0.0625, 0.09375, 0.125)
         use_rotation_default = False
     else:
         stage_range = range(2, min(max_stages, 3) + 1)
