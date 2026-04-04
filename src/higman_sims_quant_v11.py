@@ -934,7 +934,13 @@ def _search_target_engine_asymmetric(
                     fit_samples=fit_samples,
                 )
 
-                enable_outliers = handle_outliers and (role == 'key')
+                # Disable outlier handling for both Keys and Values.
+                # Real KV (especially Keys) has extreme per-channel outliers that carry 
+                # important information for attention. MAD-based scaling forces down 
+                # high-norm chunks before quantization, then scales them back after,
+                # introducing bias and distortion in relative magnitudes which destroys 
+                # dot-product accuracy (Q·K).
+                enable_outliers = False
                 engine = V11Engine(
                     base_engine=base_engine,
                     handle_outliers=enable_outliers,
