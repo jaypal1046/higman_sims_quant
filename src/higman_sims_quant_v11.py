@@ -886,9 +886,10 @@ def _search_target_engine_asymmetric(
     for stages in stage_range:
         for use_rotation in (use_rotation_default,):
             for frac in qjl_fracs:
-                # Calculate minimum norm bits requirement: 3.0 bits per stage per chunk
+                # Calculate minimum norm bits requirement: 1.0 bits per stage per chunk
+                # (reduced from 3.0 to allow finer bit allocation for heavy-tailed KV norms)
                 n_chunks = dim // 8
-                min_norm_bits = 3.0
+                min_norm_bits = 1.0
                 min_total_norm_bits = min_norm_bits * n_chunks * stages
                 
                 # First allocate ID bits and minimum norm bits
@@ -918,8 +919,11 @@ def _search_target_engine_asymmetric(
                 remaining_bits = total_budget - qjl_rank - id_bits
                 norm_bits = remaining_bits / (n_chunks * stages)
                 
-                # Hard enforcement: norm_bits must be >= 3.0
-                if norm_bits < 3.0 or norm_bits > 24.0:
+                # Relaxed enforcement: norm_bits must be >= 1.0 (was 3.0)
+                # Real KV norms have heavy tails; forcing >= 3.0 wastes bits on coarse
+                # norm quantization instead of giving more bits to direction/residual.
+                # Lower bound of 1.0 allows finer control while avoiding degenerate cases.
+                if norm_bits < 1.0 or norm_bits > 24.0:
                     continue
 
                 base_engine = V9Engine(
