@@ -615,7 +615,7 @@ class V11Engine:
         outlier_threshold: float = 4.0,
     ) -> None:
         self.base_engine = base_engine
-        self.handle_outliers = bool(handle_outliers)
+        self._handle_outliers = bool(handle_outliers)
         self.outlier_threshold = float(outlier_threshold)
         self._chunk_scales: Optional[np.ndarray] = None
         self._chunk_scales_inv: Optional[np.ndarray] = None
@@ -783,12 +783,30 @@ class V11Engine:
         return self.base_engine.num_stages
     
     @property
+    def norm_bits(self) -> Union[float, Tuple[float, ...]]:
+        return self.base_engine.stage_norm_bits
+    
+    @property
     def use_qjl(self) -> bool:
         return self.base_engine.use_qjl
     
     @property
     def qjl_rank(self) -> int:
         return self.base_engine.qjl_rank
+    
+    @property
+    def use_rotation(self) -> bool:
+        return self.base_engine.use_rotation
+    
+    @property
+    def handle_outliers(self) -> bool:
+        """Return whether outlier handling is enabled."""
+        return getattr(self, '_handle_outliers', False)
+    
+    @handle_outliers.setter
+    def handle_outliers(self, value: bool) -> None:
+        """Set whether outlier handling is enabled."""
+        self._handle_outliers = bool(value)
 
 
 def _search_target_engine_asymmetric(
@@ -873,16 +891,19 @@ def _search_target_engine_asymmetric(
 
     candidates: List[Tuple[float, float, V11Engine]] = []
 
-    # Asymmetric parameter ranges
+    # Asymmetric parameter ranges - relaxed for real heavy-tailed KV data
     if role == 'key':
-        stage_range = range(2, max_stages + 1)
+        # Allow 1-stage encoding for low-bitrate scenarios where multi-stage
+        # norm quantization overhead hurts more than it helps
+        stage_range = range(1, max_stages + 1)
         # Reduced QJL fractions: Real KV residuals are highly structured, not random.
         # High QJL rank adds sign bits but if random projection doesn't align with
         # residual error directions, it adds noise rather than correction.
         qjl_fracs = (0.0, 0.03125, 0.0625, 0.09375, 0.125)
         use_rotation_default = False
     else:
-        stage_range = range(2, min(max_stages, 3) + 1)
+        # Allow 1-stage for Values too - heavy tails may prefer simpler encoding
+        stage_range = range(1, min(max_stages, 3) + 1)
         qjl_fracs = (0.0, 0.03125, 0.0625, 0.09375)
         use_rotation_default = False
 
