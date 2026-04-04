@@ -806,7 +806,7 @@ def _search_target_engine_asymmetric(
     fit_samples: int = 1024,
     search_samples: int = 256,
     seed: int = 42,
-    qjl_rank_override: int | None = None,   # ← NEW: allows us to force high QJL rank for Keys
+    qjl_rank_override: int | None = None,
 ) -> V11Engine:
     """
     Search for optimal V11Engine configuration with asymmetric treatment.
@@ -843,8 +843,10 @@ def _search_target_engine_asymmetric(
         Number of samples for calibration during search (default 256)
     seed: int
         Random seed
-     qjl_rank_override: int
-           qjl_rank_override lets us force a higher QJL rank (e.g. 192) for Keys
+    qjl_rank_override: int | None
+        If provided, forces a specific QJL rank instead of searching over
+        fractions of dimension. Useful for forcing high QJL rank for Keys.
+    
     Returns
     -------
     V11Engine
@@ -884,17 +886,40 @@ def _search_target_engine_asymmetric(
     for stages in stage_range:
         for use_rotation in (False, True) if role == 'key' else (use_rotation_default,):
             for frac in qjl_fracs:
-                # Use override if provided, otherwise calculate from fraction
-                qjl_rank = qjl_rank_override if qjl_rank_override is not None else int(round(frac * dim))
-
-                remaining_bits = target_bpd * dim - qjl_rank - (
-                    (dim // 8) * stages * (math.log2(240))   # approximate ID bits
-                )
-                if remaining_bits < 0.0:
+                # Calculate minimum norm bits requirement: 3.0 bits per stage per chunk
+                n_chunks = dim // 8
+                min_norm_bits = 3.0
+                min_total_norm_bits = min_norm_bits * n_chunks * stages
+                
+                # First allocate ID bits and minimum norm bits
+                id_bits = n_chunks * stages * math.log2(240)
+                required_bits = id_bits + min_total_norm_bits
+                
+                # Check if we have enough bits for the minimum
+                total_budget = target_bpd * dim
+                if total_budget < required_bits:
                     continue
-
-                norm_bits = remaining_bits / ((dim // 8) * stages)
-                if norm_bits < 0.0 or norm_bits > 24.0:
+                
+                # Remaining bits after ID + min norm bits go to QJL
+                remaining_for_qjl = total_budget - required_bits
+                
+                # Use override if provided, otherwise calculate from fraction
+                # But cap QJL rank by what remaining bits allow
+                qjl_rank_from_frac = int(round(frac * dim))
+                if qjl_rank_override is not None:
+                    qjl_rank = qjl_rank_override
+                else:
+                    qjl_rank = qjl_rank_from_frac
+                
+                # Ensure QJL rank doesn't exceed remaining bits
+                qjl_rank = min(qjl_rank, int(remaining_for_qjl))
+                
+                # Now recalculate norm_bits with actual QJL rank used
+                remaining_bits = total_budget - qjl_rank - id_bits
+                norm_bits = remaining_bits / (n_chunks * stages)
+                
+                # Hard enforcement: norm_bits must be >= 3.0
+                if norm_bits < 3.0 or norm_bits > 24.0:
                     continue
 
                 base_engine = V9Engine(
