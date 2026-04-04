@@ -8,15 +8,15 @@ __pycache__/
 # Compiled and build artifacts
 *.o
 *.obj
+*.out
 *.so
-*.a
 *.dll
 *.exe
-*.out
 
 # Dependencies
 .venv/
 venv/
+env/
 .env
 .env.local
 .env.*
@@ -25,20 +25,19 @@ venv/
 *.log
 *.tmp
 *.swp
+*.swo
 
 # Editors
 .vscode/
 .idea/
 
-# Coverage and testing
+# Coverage
 .coverage
 coverage/
 htmlcov/
-.pytest_cache/
-.mypy_cache/
 
-# Distribution
+# Distribution / packaging
 dist/
 build/
-target/
+*.egg-info/
 ```
