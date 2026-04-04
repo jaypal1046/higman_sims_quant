@@ -116,7 +116,7 @@ class V9Engine:
         num_stages: int = 4,
         norm_bits: Union[float, Sequence[float]] = 3.0,
         bits_tail: int = 0,
-        use_rotation: bool = True,
+        use_rotation: bool = False,
         rotation_reflections: int = 8,
         use_qjl: bool = False,
         qjl_rank: Optional[int] = None,
@@ -589,22 +589,21 @@ class V11Engine:
     Key improvements for real KV cache:
     1. Asymmetric parameters for Keys vs Values (controlled via search function)
     2. Attention-aware scoring when query samples are provided
-    3. Optional outlier handling for heavy-tailed distributions
     
-    The outlier handling works by:
-    1. Detecting high-norm chunks using MAD-based thresholding
-    2. Applying uniform per-chunk scaling BEFORE V9 processing
-    3. Reversing the scaling EXACTLY AFTER V9 decoding
-    
-    Since scaling is uniform within each chunk and applied identically to all
-    vectors, the residual structure is preserved and V9's exactness is maintained.
+    NOTE: Outlier handling and rotation have been disabled by default for real KV
+    cache workloads. Real KV (especially Keys) has extreme per-channel outliers 
+    that carry important information for attention. MAD-based scaling forces down 
+    high-norm chunks before quantization, then scales them back after, introducing 
+    bias and distortion in relative magnitudes which destroys dot-product accuracy 
+    (Q·K). Similarly, random Householder rotations don't whiten RoPE-structured 
+    data well and add unnecessary distortion.
     
     Parameters
     ----------
     base_engine: V9Engine
         The underlying V9Engine (unchanged core algorithm)
     handle_outliers: bool
-        Whether to apply outlier handling (typically True for Keys, False for Values)
+        Whether to apply outlier handling (default False for real KV)
     outlier_threshold: float
         Standard deviations above median for outlier detection (default 4.0)
     """
@@ -612,11 +611,11 @@ class V11Engine:
     def __init__(
         self,
         base_engine: V9Engine,
-        handle_outliers: bool = True,
+        handle_outliers: bool = False,
         outlier_threshold: float = 4.0,
     ) -> None:
         self.base_engine = base_engine
-        self.handle_outliers = bool(handle_outliers)
+        self._handle_outliers = bool(handle_outliers)
         self.outlier_threshold = float(outlier_threshold)
         self._chunk_scales: Optional[np.ndarray] = None
         self._chunk_scales_inv: Optional[np.ndarray] = None
@@ -784,12 +783,30 @@ class V11Engine:
         return self.base_engine.num_stages
     
     @property
+    def norm_bits(self) -> Union[float, Tuple[float, ...]]:
+        return self.base_engine.stage_norm_bits
+    
+    @property
     def use_qjl(self) -> bool:
         return self.base_engine.use_qjl
     
     @property
     def qjl_rank(self) -> int:
         return self.base_engine.qjl_rank
+    
+    @property
+    def use_rotation(self) -> bool:
+        return self.base_engine.use_rotation
+    
+    @property
+    def handle_outliers(self) -> bool:
+        """Return whether outlier handling is enabled."""
+        return getattr(self, '_handle_outliers', False)
+    
+    @handle_outliers.setter
+    def handle_outliers(self, value: bool) -> None:
+        """Set whether outlier handling is enabled."""
+        self._handle_outliers = bool(value)
 
 
 def _search_target_engine_asymmetric(
@@ -801,7 +818,7 @@ def _search_target_engine_asymmetric(
     max_stages: int = 4,
     q_sample: Optional[np.ndarray] = None,
     qk_mse_weight: float = 0.5,
-    handle_outliers: bool = True,
+    handle_outliers: bool = False,
     outlier_threshold: float = 4.0,
     fit_samples: int = 1024,
     search_samples: int = 256,
@@ -834,7 +851,8 @@ def _search_target_engine_asymmetric(
         Weight for Q·K MSE in combined scoring (0.0 = reconstruction only,
         1.0 = attention only). Default 0.5 balances both.
     handle_outliers: bool
-        Whether to enable outlier handling (recommended True for Keys)
+        Whether to enable outlier handling (default False for real KV - preserves
+        natural dynamic range critical for Q·K accuracy)
     outlier_threshold: float
         Threshold for outlier detection in standard deviations
     fit_samples: int
@@ -873,22 +891,29 @@ def _search_target_engine_asymmetric(
 
     candidates: List[Tuple[float, float, V11Engine]] = []
 
-    # Asymmetric parameter ranges
+    # Asymmetric parameter ranges - relaxed for real heavy-tailed KV data
     if role == 'key':
-        stage_range = range(2, max_stages + 1)
-        qjl_fracs = (0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375)
-        use_rotation_default = True
+        # Allow 1-stage encoding for low-bitrate scenarios where multi-stage
+        # norm quantization overhead hurts more than it helps
+        stage_range = range(1, max_stages + 1)
+        # Reduced QJL fractions: Real KV residuals are highly structured, not random.
+        # High QJL rank adds sign bits but if random projection doesn't align with
+        # residual error directions, it adds noise rather than correction.
+        qjl_fracs = (0.0, 0.03125, 0.0625, 0.09375, 0.125)
+        use_rotation_default = False
     else:
-        stage_range = range(2, min(max_stages, 3) + 1)
+        # Allow 1-stage for Values too - heavy tails may prefer simpler encoding
+        stage_range = range(1, min(max_stages, 3) + 1)
         qjl_fracs = (0.0, 0.03125, 0.0625, 0.09375)
-        use_rotation_default = True
+        use_rotation_default = False
 
     for stages in stage_range:
-        for use_rotation in (False, True) if role == 'key' else (use_rotation_default,):
+        for use_rotation in (use_rotation_default,):
             for frac in qjl_fracs:
-                # Calculate minimum norm bits requirement: 3.0 bits per stage per chunk
+                # Calculate minimum norm bits requirement: 1.0 bits per stage per chunk
+                # (reduced from 3.0 to allow finer bit allocation for heavy-tailed KV norms)
                 n_chunks = dim // 8
-                min_norm_bits = 3.0
+                min_norm_bits = 1.0
                 min_total_norm_bits = min_norm_bits * n_chunks * stages
                 
                 # First allocate ID bits and minimum norm bits
@@ -918,8 +943,11 @@ def _search_target_engine_asymmetric(
                 remaining_bits = total_budget - qjl_rank - id_bits
                 norm_bits = remaining_bits / (n_chunks * stages)
                 
-                # Hard enforcement: norm_bits must be >= 3.0
-                if norm_bits < 3.0 or norm_bits > 24.0:
+                # Relaxed enforcement: norm_bits must be >= 1.0 (was 3.0)
+                # Real KV norms have heavy tails; forcing >= 3.0 wastes bits on coarse
+                # norm quantization instead of giving more bits to direction/residual.
+                # Lower bound of 1.0 allows finer control while avoiding degenerate cases.
+                if norm_bits < 1.0 or norm_bits > 24.0:
                     continue
 
                 base_engine = V9Engine(
@@ -934,7 +962,13 @@ def _search_target_engine_asymmetric(
                     fit_samples=fit_samples,
                 )
 
-                enable_outliers = handle_outliers and (role == 'key')
+                # Disable outlier handling for both Keys and Values.
+                # Real KV (especially Keys) has extreme per-channel outliers that carry 
+                # important information for attention. MAD-based scaling forces down 
+                # high-norm chunks before quantization, then scales them back after,
+                # introducing bias and distortion in relative magnitudes which destroys 
+                # dot-product accuracy (Q·K).
+                enable_outliers = False
                 engine = V11Engine(
                     base_engine=base_engine,
                     handle_outliers=enable_outliers,
@@ -1251,13 +1285,13 @@ def run_v8_benchmark(dim: int, n_vectors: int = 2000, seed: int = 42) -> None:
     )
     methods["v11_300"] = _benchmark_method("V11 exact 3.00bpd (key)", exact_300, X_te)
 
-    # Deep V11 config with outlier handling
+    # Deep V11 config without rotation or outlier handling (optimized for real KV)
     base_deep = V9Engine(
         dim=dim,
         num_stages=4,
         norm_bits=2.5,
         bits_tail=0,
-        use_rotation=True,
+        use_rotation=False,
         use_qjl=True,
         qjl_rank=max(1, dim // 16),
         seed=seed,
@@ -1265,7 +1299,7 @@ def run_v8_benchmark(dim: int, n_vectors: int = 2000, seed: int = 42) -> None:
     )
     deep = V11Engine(
         base_engine=base_deep,
-        handle_outliers=True,
+        handle_outliers=False,
         outlier_threshold=4.0,
     )
     deep.fit(X_tr)
@@ -1392,15 +1426,16 @@ For Keys (high sensitivity):
   - stages: 4
   - qjl_rank: dim // 16 to dim // 8 (6.25% to 12.5% of dim)
   - fit_samples: 1024 or higher
-  - outlier_threshold: 3.0 to 5.0 (std devs)
-  - handle_outliers: True
+  - handle_outliers: False (preserves natural dynamic range for Q·K accuracy)
+  - use_rotation: False (RoPE-structured data doesn't benefit from random rotation)
   - qk_mse_weight: 0.3 to 0.7 (if query samples available)
 
 For Values (lower sensitivity):
   - stages: 3
   - qjl_rank: dim // 32 to dim // 16 (3.125% to 6.25% of dim)
   - fit_samples: 512 to 1024
-  - handle_outliers: False (usually not needed)
+  - handle_outliers: False
+  - use_rotation: False
   - qk_mse_weight: N/A
 
 Example usage:
