@@ -1,1 +1,4 @@
-(src/higman_sims_quant_v11.py is a source code file, and there are no build artifacts, dependencies, or temporary files in the changes)
+```
+__pycache__/
+*.pyc
+```

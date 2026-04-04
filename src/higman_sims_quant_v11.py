@@ -877,14 +877,14 @@ def _search_target_engine_asymmetric(
     if role == 'key':
         stage_range = range(2, max_stages + 1)
         qjl_fracs = (0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375)
-        use_rotation_default = True
+        use_rotation_default = False
     else:
         stage_range = range(2, min(max_stages, 3) + 1)
         qjl_fracs = (0.0, 0.03125, 0.0625, 0.09375)
-        use_rotation_default = True
+        use_rotation_default = False
 
     for stages in stage_range:
-        for use_rotation in (False, True) if role == 'key' else (use_rotation_default,):
+        for use_rotation in (use_rotation_default,):
             for frac in qjl_fracs:
                 # Calculate minimum norm bits requirement: 3.0 bits per stage per chunk
                 n_chunks = dim // 8
