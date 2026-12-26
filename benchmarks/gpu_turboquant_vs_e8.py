@@ -447,21 +447,20 @@ class HigmanE8GPU:
         ids = torch.argmax(dots, dim=1).view(residual.shape[0], self.n_chunks)
         return ids, norms, active
 
-    def _fit_1d_lloyd_max(self, vals: torch.Tensor, bits: int, iters: int = 30) -> Tuple[torch.Tensor, torch.Tensor]:
+    def _fit_1d_lloyd_max(self, vals: torch.Tensor, bits: int, iters: int = 20) -> Tuple[torch.Tensor, torch.Tensor]:
         K = 1 << bits
-        v = vals.float()
+        v = vals.float().contiguous()
         qs = torch.linspace(0.5 / K, 1.0 - 0.5 / K, K, device=v.device)
-        c = torch.quantile(v, qs)
+        c = torch.quantile(v, qs).contiguous()
         for _ in range(iters):
-            b = 0.5 * (c[:-1] + c[1:])
+            b = (0.5 * (c[:-1] + c[1:])).contiguous()
             idx = torch.bucketize(v, b)
-            new_c = c.clone()
-            for k in range(K):
-                m = idx == k
-                if m.any():
-                    new_c[k] = v[m].mean()
-            c = new_c
-        b = 0.5 * (c[:-1] + c[1:])
+            # Vectorized mean update (no Python loop over K!)
+            counts = torch.bincount(idx, minlength=K).float()
+            sums = torch.zeros(K, device=v.device, dtype=torch.float32)
+            sums.scatter_add_(0, idx, v)
+            c = torch.where(counts > 0, sums / counts.clamp_min(1.0), c)
+        b = (0.5 * (c[:-1] + c[1:])).contiguous()
         return c, b
 
     def _quant_norms(self, norms: torch.Tensor, active: torch.Tensor, stage_idx: int):
@@ -484,7 +483,7 @@ class HigmanE8GPU:
                 continue
             if self.norm_mode == "lloyd_max":
                 c, b = self.norm_codebooks[stage_idx][bits]
-                idx = torch.bucketize(loc_norms, b)
+                idx = torch.bucketize(loc_norms.contiguous(), b.contiguous())
                 hat = c[idx]
                 hat = torch.where(loc_active, hat, torch.zeros_like(hat))
                 codes[:, mask] = idx.to(torch.int32)
@@ -582,7 +581,7 @@ class HigmanE8GPU:
             stage_vec = self.CB[ids] * norms_hat.unsqueeze(-1)
             residual = residual - stage_vec
             all_ids.append(ids.to(torch.uint8))
-            all_nc.append(nc.to(torch.uint8))
+            all_nc.append(nc.to(torch.uint8 if self.norm_bits <= 7.0 else torch.int16))
         qjl_signs = None
         qjl_rnorm = None
         if self.qjl_rank > 0 and self.qjl_proj is not None:
@@ -675,7 +674,8 @@ def search_v11_e8(
                 qjl_rank = min(qjl_rank, int(total_budget - req))
             rem = total_budget - qjl_rank - qjl_overhead - stages * id_bit_per_stage
             norm_bits = rem / (n_chunks * stages)
-            if norm_bits < min_norm_bits or norm_bits > 24.0:
+            max_nb = 8.0 if norm_mode == "lloyd_max" else 12.0
+            if norm_bits < min_norm_bits or norm_bits > max_nb:
                 continue
             if norm_mode == "lloyd_max" and norm_bits < 1.0:
                 continue
@@ -897,6 +897,7 @@ def main():
         else:
             print(f"  [V11-strict @ {tb:.1f} bpd] INFEASIBLE (min_norm_bits=3.0 blocks it!)")
     for tb in [3.25, 4.25, 5.125]:
+        print(f"  Searching E8 variants @ {tb:.3f} bpd...", flush=True)
         eng = search_v11_e8(dim_syn, X_syn_tr, X_syn_cal, tb, role="key", min_norm_bits=1.0, norm_mode="log_uniform", handle_outliers=False, label_prefix="E8-unlocked")
         if eng is not None:
             syn_methods.append(eng)
