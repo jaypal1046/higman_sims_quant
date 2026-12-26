@@ -302,6 +302,69 @@ def build_e8_codebook_torch(device: str = DEVICE) -> torch.Tensor:
     return torch.tensor(cb, dtype=torch.float32, device=device)
 
 
+class PreRotOutlierWrapper:
+    """
+    Applies MAD-based per-chunk (8D) outlier scaling in RAW space before ANY quantizer.
+    suppress=False (correct): encode divides by scale, decode multiplies by scale.
+    suppress=True  (ablation): reproduces V11's double-divide bug (1/scale^2) to measure its exact effect.
+    """
+    def __init__(self, inner, dim: int, outlier_threshold: float = 4.0, suppress: bool = False):
+        self.inner = inner
+        self.dim = dim
+        self.outlier_threshold = outlier_threshold
+        self.suppress = suppress
+        self.n_chunks = (dim + 7) // 8
+        self.padded_dim = self.n_chunks * 8
+        self.scales: Optional[torch.Tensor] = None
+        self.name = inner.name + ("+OutlierSuppress" if suppress else "+PreRotScale")
+
+    def bpd_effective(self) -> float:
+        return self.inner.bpd_effective()
+
+    def bpd_raw(self) -> float:
+        return self.inner.bpd_raw()
+
+    def _apply(self, X: torch.Tensor, inverse: bool) -> torch.Tensor:
+        if self.scales is None:
+            return X.float()
+        Xf = X.float()
+        if self.padded_dim != self.dim:
+            Xf = F.pad(Xf, (0, self.padded_dim - self.dim))
+        chunks = Xf.view(-1, self.n_chunks, 8)
+        if inverse:
+            chunks = chunks / self.scales.view(1, -1, 1) if self.suppress else chunks * self.scales.view(1, -1, 1)
+        else:
+            chunks = chunks / self.scales.view(1, -1, 1)
+        return chunks.reshape(-1, self.padded_dim)[:, : self.dim]
+
+    def fit(self, X: torch.Tensor):
+        Xf = X.float()
+        if self.padded_dim != self.dim:
+            Xf = F.pad(Xf, (0, self.padded_dim - self.dim))
+        chunks = Xf.view(-1, self.n_chunks, 8)
+        max_norms = torch.linalg.norm(chunks, dim=2).max(dim=0).values
+        med = max_norms.median()
+        mad = (max_norms - med).abs().median().clamp_min(1e-12)
+        z = (max_norms - med).abs() / (1.4826 * mad)
+        is_out = z > self.outlier_threshold
+        scales = torch.ones_like(max_norms)
+        if is_out.any():
+            ref = (med + self.outlier_threshold * 1.4826 * mad).clamp_min(1e-12)
+            scales[is_out] = (max_norms[is_out] / ref).clamp_min(1.0)
+        self.scales = scales
+        self.inner.fit(self._apply(X, inverse=False))
+        return self
+
+    def encode(self, X: torch.Tensor):
+        return self.inner.encode(self._apply(X, inverse=False))
+
+    def decode(self, enc) -> torch.Tensor:
+        return self._apply(self.inner.decode(enc), inverse=True)
+
+    def quant_dequant(self, X: torch.Tensor) -> torch.Tensor:
+        return self.decode(self.encode(X))
+
+
 class HigmanE8GPU:
     """
     Faithful PyTorch GPU port of V9Engine + V11Engine from src/higman_sims_quant_v11.py.
@@ -423,14 +486,14 @@ class HigmanE8GPU:
         if self.chunk_scales is None:
             return X
         if self.v12_fixed:
-            # FIX: scale outlier channels directly in RAW coordinate space (BEFORE rotation!)
+            # FIX: scale in RAW space (before rotation) and MULTIPLY by chunk_scales on inverse!
             Xf = X.float()
             if self.padded_dim != self.dim:
                 Xf = F.pad(Xf, (0, self.padded_dim - self.dim))
             chunks = Xf.view(-1, self.n_chunks, self.D)
-            chunks = chunks * self.chunk_scales_inv.view(1, -1, 1) if inverse else chunks / self.chunk_scales.view(1, -1, 1)
+            chunks = chunks * self.chunk_scales.view(1, -1, 1) if inverse else chunks / self.chunk_scales.view(1, -1, 1)
             return chunks.reshape(-1, self.padded_dim)[:, : self.dim]
-        # Faithful V11 behavior (bug: rotates before scaling)
+        # Faithful original V11 behavior (both bugs: rotates before scaling + double-divide on decode)
         Xp = self._pad_and_rot(X)
         chunks = Xp.view(-1, self.n_chunks, self.D)
         if inverse:
@@ -707,8 +770,9 @@ def search_v11_e8(
 def load_wikitext_tokens(tokenizer, total_tokens: int = 4096) -> torch.Tensor:
     try:
         from datasets import load_dataset
-        ds = load_dataset("wikitext", "wikitext-2-raw-v1", split="test")
+        ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")
         text = "\n\n".join(x["text"] for x in ds if x["text"].strip())
+        print(f"  Loaded REAL WikiText-2 test split ({len(text):,} chars)")
     except Exception as e:
         print(f"  [warn] datasets load failed ({e}), using built-in technical corpus")
         text = (
@@ -936,7 +1000,7 @@ def main():
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
-        torch_dtype=torch.float16 if DEVICE == "cuda" else torch.float32,
+        dtype=torch.float16 if DEVICE == "cuda" else torch.float32,
         attn_implementation="sdpa",
     ).to(DEVICE)
     model.eval()
@@ -953,6 +1017,16 @@ def main():
     print(f"Extracting real post-RoPE Q, K, V from layers {probe_layers} (1024 train + 1024 held-out test tokens)...")
     qkv_tr = extract_real_qkv(model, tr_tokens, probe_layers)
     qkv_te = extract_real_qkv(model, te_tokens, probe_layers)
+
+    print("\n  Per-Layer Real Key/Value Outlier Diagnostics (Qwen2.5-1.5B):")
+    print(f"  {'Layer':>5} | {'max|K|':>8} | {'p99|K|':>8} | {'med|K|':>8} | {'max/med':>8} | {'max|V|':>8} | {'p99|V|':>8}")
+    for li in probe_layers:
+        _, K_l, V_l = qkv_te[li]
+        ka = K_l.abs().reshape(-1)
+        va = V_l.abs().reshape(-1)
+        kmax, kp99, kmed = float(ka.max()), float(torch.quantile(ka[::4], 0.99)), float(ka[::4].median())
+        vmax, vp99 = float(va.max()), float(torch.quantile(va[::4], 0.99))
+        print(f"  {li:>5} | {kmax:>8.2f} | {kp99:>8.2f} | {kmed:>8.2f} | {kmax / max(kmed, 1e-6):>8.1f} | {vmax:>8.2f} | {vp99:>8.2f}")
 
     # Concatenate across probe layers for global fit/eval (realistic multi-layer calibration check)
     # Wait: per-layer fit is fairer and matches real KV cache quantization; let's evaluate per-layer & average!
@@ -984,8 +1058,13 @@ def main():
             ("Scalar-3b", lambda: ScalarQuantizerGPU(dim, 3), lambda: ScalarQuantizerGPU(dim, 3)),
             ("Scalar-4b", lambda: ScalarQuantizerGPU(dim, 4), lambda: ScalarQuantizerGPU(dim, 4)),
             ("TurboQuant-MSE-3b", lambda: TurboQuantMSEGPU(dim, 3, 42), lambda: TurboQuantMSEGPU(dim, 3, 43)),
+            ("TurboQuant-MSE-3b+PreRotScale (K)", lambda: PreRotOutlierWrapper(TurboQuantMSEGPU(dim, 3, 42), dim, 4.0, False), lambda: TurboQuantMSEGPU(dim, 3, 43)),
+            ("TurboQuant-MSE-3b+Suppress (K)", lambda: PreRotOutlierWrapper(TurboQuantMSEGPU(dim, 3, 42), dim, 4.0, True), lambda: TurboQuantMSEGPU(dim, 3, 43)),
             ("TurboQuant-Prod-3b (K) + MSE-3b (V)", lambda: TurboQuantProdGPU(dim, 3, 42), lambda: TurboQuantMSEGPU(dim, 3, 43)),
+            ("TurboQuant-Prod-3b+PreRotScale (K)", lambda: PreRotOutlierWrapper(TurboQuantProdGPU(dim, 3, 42), dim, 4.0, False), lambda: TurboQuantMSEGPU(dim, 3, 43)),
             ("TurboQuant-MSE-4b", lambda: TurboQuantMSEGPU(dim, 4, 42), lambda: TurboQuantMSEGPU(dim, 4, 43)),
+            ("TurboQuant-MSE-4b+PreRotScale (K)", lambda: PreRotOutlierWrapper(TurboQuantMSEGPU(dim, 4, 42), dim, 4.0, False), lambda: TurboQuantMSEGPU(dim, 4, 43)),
+            ("TurboQuant-MSE-4b+Suppress (K)", lambda: PreRotOutlierWrapper(TurboQuantMSEGPU(dim, 4, 42), dim, 4.0, True), lambda: TurboQuantMSEGPU(dim, 4, 43)),
             ("TurboQuant-Prod-4b (K) + MSE-4b (V)", lambda: TurboQuantProdGPU(dim, 4, 42), lambda: TurboQuantMSEGPU(dim, 4, 43)),
         ]
         for _, _, ns, nb, qr, ho, nm, v12f, ename in e8_configs:
@@ -994,6 +1073,14 @@ def main():
                 lambda ns=ns, nb=nb, qr=qr, ho=ho, nm=nm, v12f=v12f, ename=ename: HigmanE8GPU(ename, dim, ns, nb, True, 8, qr, ho, 4.0, nm, v12f, 3, 42),
                 lambda ns=ns, nb=nb, qr=qr, nm=nm, v12f=v12f, ename=ename: HigmanE8GPU(ename, dim, ns, nb, True, 8, qr, False, 4.0, nm, v12f, 3, 43),
             ))
+            if v12f:
+                ms.append((
+                    ename.replace("E8-V12-Fixed", "E8-V12+Suppress"),
+                    lambda ns=ns, nb=nb, qr=qr, nm=nm, ename=ename: PreRotOutlierWrapper(
+                        HigmanE8GPU(ename, dim, ns, nb, True, 8, qr, False, 4.0, nm, True, 3, 42), dim, 4.0, True
+                    ),
+                    lambda ns=ns, nb=nb, qr=qr, nm=nm, ename=ename: HigmanE8GPU(ename, dim, ns, nb, True, 8, qr, False, 4.0, nm, True, 3, 43),
+                ))
         return ms
 
     methods_spec = build_methods(head_dim)
@@ -1115,7 +1202,8 @@ def main():
             axes[1].scatter(item["k_bpd"], item["ppl"], c=color, s=75)
             axes[1].annotate(item["name"].split("@")[0].replace(" (K) + MSE-3b (V)", "").replace(" (K) + MSE-4b (V)", ""), (item["k_bpd"], item["ppl"]), fontsize=7, xytext=(4, 4), textcoords="offset points")
         axes[1].axhline(ppl_fp16, color="#34a853", linestyle="--", label=f"FP16 ({ppl_fp16:.2f})")
-        axes[1].set_title("WikiText-2 Perplexity vs Total bpd")
+        axes[1].set_yscale("log")
+        axes[1].set_title("WikiText-2 Perplexity vs Total bpd (log scale)")
         axes[1].set_xlabel("Effective Total Bits/Dim (incl. metadata)")
         axes[1].set_ylabel("Perplexity — lower is better")
         axes[1].legend()

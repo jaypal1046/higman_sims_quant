@@ -632,7 +632,8 @@ class V11Engine:
         Uses MAD-based (Median Absolute Deviation) thresholding for robustness
         against heavy-tailed distributions typical in KV cache.
         """
-        Xp = self.base_engine._preprocess(X)
+        # Work in RAW unrotated space (before V9's rotation mixes outlier channels)
+        Xp = self.base_engine._pad(X)
         chunks = self.base_engine._reshape_chunks(Xp)
         n_vecs, n_chunks, D = chunks.shape
         
@@ -666,49 +667,28 @@ class V11Engine:
     
     def _apply_chunk_scales_pre(self, X: np.ndarray, inverse: bool = False) -> np.ndarray:
         """
-        Apply or reverse chunk-wise scaling in PRE-rotation space.
-        
-        This is applied BEFORE V9's internal rotation, so it operates on
-        the original chunked structure. The scaling is uniform per chunk,
-        preserving the residual structure.
-        
-        IMPORTANT: For exact closure, we must apply scaling in the same
-        coordinate system used during fit. We do this by:
-        1. Preprocessing (padding if needed)
-        2. Reshaping to chunks
-        3. Applying/reversing scale per chunk
-        4. Reshaping back and postprocessing
-        
-        This ensures encode(decode(x)) == x exactly.
+        Apply or reverse chunk-wise scaling in RAW pre-rotation space.
+        encode: divides outlier chunks by self._chunk_scales
+        decode: multiplies outlier chunks by self._chunk_scales (exact inverse)
         """
         if self._chunk_scales is None:
             return X.copy()
         
-        # Work in preprocessed space to match fit/encode path
-        Xp = self.base_engine._preprocess(X)
+        Xp = self.base_engine._pad(X)
         orig_shape = Xp.shape
-        
-        # Reshape to chunks
         n_vecs = Xp.shape[0]
         n_chunks = self.base_engine.n_chunks
-        D = self.base_engine.D  # Padded dimension per chunk
-        
+        D = self.base_engine.D
         chunks = Xp.reshape(n_vecs, n_chunks, D)
         
-        # Apply or reverse scaling
-        scales = self._chunk_scales_inv if inverse else self._chunk_scales
         if inverse:
-            # Reverse: multiply by inverse scale (restore original magnitude)
-            chunks = chunks * scales[None, :, None]
+            # FIX: multiply by self._chunk_scales (previous code used _chunk_scales_inv, dividing twice!)
+            chunks = chunks * self._chunk_scales[None, :, None]
         else:
-            # Apply: divide by scale (reduce outlier magnitude)
-            chunks = chunks / scales[None, :, None]
+            chunks = chunks / self._chunk_scales[None, :, None]
         
-        # Reshape back to original shape
         Xp_scaled = chunks.reshape(orig_shape)
-        
-        # Postprocess (remove padding if any)
-        return self.base_engine._postprocess(Xp_scaled)
+        return Xp_scaled[:, : self.base_engine.dim]
     
     def fit(self, X: np.ndarray) -> "V11Engine":
         """Fit the engine, computing outlier scales if enabled."""
