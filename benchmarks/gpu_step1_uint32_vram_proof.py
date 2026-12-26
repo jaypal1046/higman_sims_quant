@@ -84,8 +84,13 @@ def _rm_from_pivots(vec_mod2: torch.Tensor, bits_mat: torch.Tensor) -> Tuple[tor
     a3 = a0 ^ vec_mod2[:, 4]
     a4 = a0 ^ vec_mod2[:, 8]
     c_idx = a0 | (a1 << 1) | (a2 << 2) | (a3 << 3) | (a4 << 4)
-    a = torch.stack([a0, a1, a2, a3, a4], dim=1)  # (N, 5)
-    r = (a[:, 0:1] + a[:, 1:] @ bits_mat.T) & 1   # (N, 16)
+    r = (
+        a0.unsqueeze(1)
+        ^ (a1.unsqueeze(1) & bits_mat[:, 0])
+        ^ (a2.unsqueeze(1) & bits_mat[:, 1])
+        ^ (a3.unsqueeze(1) & bits_mat[:, 2])
+        ^ (a4.unsqueeze(1) & bits_mat[:, 3])
+    )  # (N, 16), pure bitwise int64 (works on CUDA without addmm_cuda!)
     return c_idx, r
 
 
