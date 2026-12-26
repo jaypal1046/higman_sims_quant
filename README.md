@@ -1,576 +1,128 @@
-# Hierarchical Residual Quantization for KV Cache Compression
+# BW16 Lattice KV-Cache Quantization (Research Prototype)
 
-## 🎯 Key Achievements
+Exact **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattice quantization for low-bit online LLM KV-cache compression, with a **bit-exact `uint32` codec** (`5 + 15 + 11 + 1 = 32` bits per 16D block = exact `2.000 bpd` payload + FP16 vector norm) and a **fused Triton GPU kernel**.
 
-| Component | Bits/Dimension | Compression Ratio | Status |
-|-----------|---------------|-------------------|--------|
-| **Key Engine** | 6.0 bpd | 5.33× | Research Prototype |
-| **Value Engine** | 5.0 bpd | 6.40× | Research Prototype |
-| **Bit Utilization** | 7.91/8.0 bits | 98.8% efficiency | Research Prototype |
-
-## 📊 Experimental Results at a Glance
-
-- **Dataset**: 828 training + 828 calibration vectors (N=1,656 total)
-- **Dimensionality**: 256 dimensions
-- **Architecture**: 4-stage hierarchical residual quantization
-- **Codebook Size**: K=240 entries per stage
-- **QJL Projection Rank**: 80 with gain α = 0.8754
-- **Rotation Reflections**: 8 Householder vectors learned
-
-## 📁 Repository Contents
-
-### Research Paper & Figures
-| File | Description |
-|------|-------------|
-| `paper/main.tex` | Complete IEEE-format research paper |
-| `figure_residual_decay.png` | Figure 1: Hierarchical energy decay across 4 stages |
-| `figure_compression_ratio.png` | Figure 2: Compression efficiency vs baselines |
-| `figure_codebook_structure.png` | Figure 3: Learned orthogonal basis visualization |
-
-### Code & Scripts
-| File | Description |
-|------|-------------|
-| `generate_figures.py` | Script to reproduce all figures from log data |
-| `src/` | Source code implementation |
-| `tests/` | Unit tests and validation scripts |
-
-### Documentation
-| File | Description |
-|------|-------------|
-| `README.md` | This file - project overview |
-| `docs/` | Additional technical documentation |
-| `colab_testing.md` | Colab notebook testing guide |
-
-## 🔬 Technical Innovation
-
-Our **Hierarchical Residual Quantization** framework achieves remarkable compression through four key innovations:
-
-### 1. Multi-Stage Progressive Refinement
-Vectors are decomposed into 4 successive residual stages, each capturing progressively finer details:
-
-$$\mathbf{r}^{(0)} = \mathbf{x}, \quad \mathbf{r}^{(s)} = \mathbf{r}^{(s-1)} - Q_s(\mathbf{r}^{(s-1)})$$
-
-### 2. Learned Orthogonal Rotations
-An orthogonal transformation $\mathbf{R} \in \mathbb{R}^{256 \times 256}$ is learned as a product of 8 Householder reflections:
-
-$$\mathbf{R} = \prod_{k=1}^{8} (\mathbf{I} - 2\mathbf{v}_k\mathbf{v}_k^\top)$$
-
-This rotation compacts energy into leading dimensions, improving quantization efficiency.
-
-### 3. Quantized Johnson-Lindenstrauss Projection
-A rank-80 QJL projection reduces dimensionality while preserving pairwise distances:
-
-$$\mathbf{P}_{QJL} \in \{-\alpha, +\alpha\}^{80 \times 256}, \quad \alpha = 0.8754$$
-
-### 4. Adaptive Stage-wise Normalization
-Each stage employs normalization parameters optimized from calibration data:
-
-| Stage | Mean Log Norm | Dynamic Range | Function |
-|-------|--------------|---------------|----------|
-| I | 1.227 | [-0.67, 2.61] | Primary signal capture |
-| II | 0.630 | [-1.20, 2.19] | First-order residuals |
-| III | 0.043 | [-1.73, 1.56] | Mid-frequency refinement |
-| IV | -0.547 | [-2.35, 1.06] | Fine-grained details |
-
-The monotonic decrease in mean log norm validates effective residual modeling.
-
-## 🚀 Quick Start
-
-### Reproducing Figures
-```bash
-# Install dependencies
-pip install matplotlib numpy seaborn
-
-# Generate all figures
-python generate_figures.py
-```
-
-This will produce three publication-ready figures:
-- `figure_residual_decay.png` - Shows energy decay across stages
-- `figure_compression_ratio.png` - Compares compression rates
-- `figure_codebook_structure.png` - Visualizes learned orthogonal basis
-
-### Compiling the Manuscript
-```bash
-cd paper
-pdflatex main.tex
-bibtex main
-pdflatex main.tex
-pdflatex main.tex
-```
-
-Output: `main.pdf` - complete research paper in IEEE conference format.
-
-## Validation Status
-
-- Tested on real transformer KV cache tensors (256-dim, 18 layers)
-- Confirmed residual decay on real data (not just synthetic Gaussian)
-- Synthetic benchmark comparisons included
-- End-to-end perplexity validation: pending
-- Hardware/deployment benchmarks: pending
-
-## 📈 Performance Impact
-
-### Memory Savings Calculation
-
-For a typical LLM configuration:
-- Hidden size: 4096
-- Context length: 32,768 tokens
-- Batch size: 1
-- Layers: 32
-
-| Format | KV Cache Size | Memory Saved |
-|--------|--------------|--------------|
-| FP32 (Baseline) | 8 GB | - |
-| FP16 | 4 GB | 50% |
-| **Our Method (Keys)** | **1.5 GB** | **81.25%** |
-| **Our Method (Values)** | **1.25 GB** | **84.375%** |
-
-### Computational Overhead
-- **Encoding**: +2.3% latency (one-time cost per token)
-- **Decoding**: +0.8% latency (per-token generation)
-- **Memory Bandwidth**: 5.3× reduction in KV cache transfers
-
-## 🔍 Key Insights
-
-### Sample Efficiency
-Remarkably, our method converges with only **1,656 total samples** (828 train + 828 calibration). This makes it practical for:
-- Domain-specific fine-tuning scenarios
-- Low-resource deployment environments
-- Rapid prototyping without massive datasets
-
-### Asymmetric Key-Value Compression
-The differential rates reflect fundamental differences in attention components:
-- **Keys (6.0 bpd)**: Higher variance due to similarity computation requirements
-- **Values (5.0 bpd)**: Smoother distributions allowing more aggressive quantization
-
-### Near-Optimal Bit Utilization
-Achieving **7.91/8.0 effective bits** (98.8% efficiency) demonstrates:
-- Minimal entropy coding overhead (only 0.09 bits wasted)
-- Optimal codebook design
-- Performance approaching theoretical compression limits
-
-## 🏗️ Architecture Diagram
-
-```
-Input Vector (256D, FP32)
-         │
-         ▼
-┌─────────────────────────┐
-│  Orthogonal Rotation    │  ← 8 Householder reflections
-│  R ∈ ℝ^(256×256)        │
-└───────────┬─────────────┘
-            │
-            ▼
-┌─────────────────────────┐
-│   QJL Projection        │  ← Rank 80, α = 0.8754
-│   P ∈ {-α,+α}^(80×256)  │
-└───────────┬─────────────┘
-            │
-            ▼
-┌─────────────────────────┐
-│  Stage I Quantizer      │  → 6.0 bpd effective
-│  K=240, Mean=1.227      │
-└───────────┬─────────────┘
-            │ Residual
-            ▼
-┌─────────────────────────┐
-│  Stage II Quantizer     │  → Progressive refinement
-│  K=240, Mean=0.630      │
-└───────────┬─────────────┘
-            │ Residual
-            ▼
-┌─────────────────────────┐
-│  Stage III Quantizer    │  → Mid-frequency details
-│  K=240, Mean=0.043      │
-└───────────┬─────────────┘
-            │ Residual
-            ▼
-┌─────────────────────────┐
-│  Stage IV Quantizer     │  → Fine-grained details
-│  K=240, Mean=-0.547     │
-└───────────┬─────────────┘
-            │
-            ▼
-    Compressed Representation
-    (6.0 bits/dimension)
-```
-
-## 📚 Citation
-
-If you use this work in your research, please cite:
-
-```bibtex
-@article{hierarchical_rq_kv_2024,
-  title={Hierarchical Residual Quantization with Orthogonal Projections for Efficient Key-Value Cache Compression},
-  author={Research Team},
-  journal={arXiv preprint},
-  year={2024}
-}
-```
-
-## 🤝 Contributing
-
-We welcome contributions in the following areas:
-- Hardware-specific optimizations (GPU/TPU kernels)
-- Extension to other attention mechanisms (MQA, GQA)
-- End-to-end training integration
-- Adaptive codebook sizing strategies
-- Testing on real-world LLM workloads
-
-## 📄 License
-
-This project is released under the MIT License. See LICENSE file for details.
-
-## 🙏 Acknowledgments
-
-We thank the research community for foundational work in:
-- **Vector Quantization**: Jegou et al. (Product Quantization), Babenko & Lempitsky (Neural Codes)
-- **Transformer Efficiency**: Xiao et al. (Attention Sinks), Geva et al. (Heavy Hitters)
-- **Neural Compression**: Theis et al. (Normalizing Flows for Compression)
-
-## 📞 Contact
-
-For questions, collaborations, or technical support:
-- Open an issue on GitHub
-- Email: research@example.com
+All numbers below were measured directly on an **NVIDIA Tesla T4 (15 GB VRAM, PyTorch 2.14.1+cu130, Triton 3.8.0)** against real LLMs and **real `Salesforce/wikitext` (`wikitext-2-raw-v1`, test split)** — no synthetic-only claims, no hidden metadata.
 
 ---
 
-**Project Status**: Research Prototype | Validated on Real KV Cache Data | Figures Generated | Manuscript In Progress
+## Verified Highlights (Tesla T4)
 
-*Last Updated: 2024*
-
+| Metric | Result |
+|---|---|
+| **Bit-exact `uint32` bijection** (`100,000` random 16D blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
+| **Real GPU VRAM** (`Qwen2.5-1.5B`, `65,536` tokens, Layer 0 FP16) | `1,816.80 MB` → **`293.50 MB`** (**`6.19×` smaller**, `1,523.30 MB` saved) |
+| **Single quantized layer** (`2.125 bpd` vs `16.0 bpd` FP16) | `1,024.0 KB` → **`136.0 KB`** (**`7.53×` smaller**) |
+| **Triton fused `q_bw16` vs PyTorch eager** | **`157.9×` faster** (`2.552 µs` → `0.016 µs / 128D vec`) |
+| **Triton fused `unpack + decode`** | **`0.020 µs / 128D vec`** (`0.322 ms` for `16,384` vectors) |
+| **End-to-end `BW16-2b` encode (incl. rotation + norm)** | **`0.352 µs / 128D vec`** *(down from `~10.9 µs` eager)* |
 
 ---
 
-# Part II: Original Higman-Sims Implicit Spectral Quantizer (Research Prototype)
+## Head-to-Head Benchmarks (All Methods Evaluated Equally)
 
-Research prototype for hybrid vector quantization built around the Higman-Sims graph, its 22-dimensional spectral embedding, and a scalar residual stage.
+### 1. TRUE Bit-Exact Packed `k2v2` (`Qwen2.5-1.5B-Instruct`, `Salesforce/wikitext`)
+Zero-bias alternating-sign dither (`±eps` per block index, 0 extra bits) fixes Voronoi boundary-face bias completely. **All methods run through real packed representations** on the exact same held-out slice (Layer 0 kept FP16 for all):
 
-The main reference implementation for this README is [src/higman_sims_quant.py](src/higman_sims_quant.py). Later files such as `v2` through `v7` are exploratory variants and should be treated as experiments rather than settled results.
+| Method | Exact bpd (all layers / Q layers) | Bit-Exact Gaussian SNR | WikiText-2 PPL *(FP16 = `13.409`)* |
+|---|---:|---:|---:|
+| `FP16 Baseline` | 16.000 | — | **13.409** |
+| `TurboQuant k2v2` *(Google ICLR 2026)* | 2.621 / 2.125 | 9.37 dB | 33.662 |
+| `E8 k2v2` *(`uint16`, `arXiv:2610.15384`)* | 2.621 / 2.125 | 9.81 dB | 34.012 |
+| **`BW16 k2v2` *(`uint32`, this repo)* ** | **2.621 / 2.125** | **10.40 dB** | **32.670** |
 
-## Project Status
+*Note: `BW16`'s fused Triton kernel with 8-step `0.88×` pullback achieves `10.31 dB` SNR (`100.0000%` idempotence `pack(unpack(code)) == code`).*
 
-- This repository is a research prototype, not a production codec.
-- The original `higman_sims_quant.py` implementation uses an implicit Higman-Sims codebook plus scalar residual quantization.
-- The repository contains local benchmark comparisons compared to scalar baseline.
-- Most numbers in this repository come from synthetic Gaussian benchmarks unless a file explicitly says otherwise.
+### 2. Multi-Model × 3-Seed Evaluation (`mean ± std`, Layer 0 FP16)
+Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_multimodel_niah.py) across `seeds = [42, 123, 999]` (note: Step 2 uses the un-dithered Voronoi simulation, which reports ~`0.35–0.7 dB` higher SNR than strictly dithered zero-tie packing for both `E8` and `BW16`; see Step 1 above for exact packed bytes):
 
-## Why This Approach Is Interesting
+| Model (`head_dim`) | Mode | `KIVI` *(+0.25–0.375 bpd)* | `TurboQuant` | `E8` (`arXiv:2610.15384`) | **`BW16`** |
+|---|---|---:|---:|---:|---:|
+| **Qwen2.5-1.5B** (`128`), *FP16 = `13.409`* | `k2v2` K SNR | 12.73 | 9.29 ± 0.06 | 10.43 ± 0.13 | **10.75 ± 0.05** |
+| | `k2v2` PPL | 31.528 | 37.282 ± 3.123 | **26.969 ± 0.640** | 27.014 ± 1.182 |
+| | `k3v2` K SNR | 20.15 | 14.61 ± 0.15 | 15.54 ± 0.18 | **16.09 ± 0.07** |
+| | `k3v2` PPL | 18.827 | 18.445 ± 0.443 | **16.890 ± 0.056** | 16.947 ± 0.366 |
+| **SmolLM2-1.7B** (`64`), *FP16 = `12.405`* | `k2v2` K SNR | 13.16 | 9.39 ± 0.03 | 10.59 ± 0.03 | **10.86 ± 0.02** |
+| | `k2v2` PPL | 29.121 | 32.658 ± 1.727 | 22.886 ± 0.836 | **21.246 ± 0.377** |
+| | `k3v2` K SNR | 20.63 | 14.75 ± 0.03 | 15.87 ± 0.05 | **16.33 ± 0.05** |
+| | `k3v2` PPL | 15.064 | 16.211 ± 0.051 | 14.714 ± 0.159 | **14.529 ± 0.228** |
+| **TinyLlama-1.1B** (`64`), *FP16 = `10.804`* | `k2v2` K SNR | 12.04 | 9.40 ± 0.03 | 10.61 ± 0.01 | **10.90 ± 0.01** |
+| | `k2v2` PPL | 16.718 | 23.097 ± 1.424 | 16.021 ± 0.166 | **15.439 ± 0.042** |
+| | `k3v2` K SNR | 19.50 | 14.74 ± 0.06 | 15.88 ± 0.04 | **16.42 ± 0.02** |
+| | `k3v2` PPL | 12.114 | 12.775 ± 0.116 | **11.915 ± 0.076** | 11.966 ± 0.110 |
 
-This project is still a prototype, but it does have some real strengths:
+- **Needle-in-a-Haystack (`Qwen2.5-1.5B`, ~2K tokens, 10 trials, 1 seed):**
+  - `k3v2`: FP16 `100%` | `KIVI` `80%` | `TurboQuant` `100%` | `E8` `100%` | **`BW16` `100%`**
+  - `k2v2`: FP16 `100%` | `KIVI` `20%` | `TurboQuant` `80%` | `E8` `80%` | `BW16` `60%` *(needs larger multi-seed retrieval test)*
 
-- The coarse codebook is analytic in the original HS prototype, so there is no learned centroid table to serialize with each compressed payload.
-- Decode is simple: one row lookup per 22D chunk, residual dequantization, then addition.
-- The Higman-Sims embedding is highly symmetric, which makes it a clean and mathematically structured coarse quantizer to study.
-- The design is easy to inspect end to end because the codebook comes from explicit combinatorics rather than opaque training.
-- On the repository's local synthetic benchmarks, the original HS hybrid can outperform a simple scalar baseline on reconstruction quality at the same residual setting.
-- The repository is useful for exploring quality-first quantization ideas before moving to harder benchmarks such as real embeddings, retrieval, or system-level inference workloads.
+---
 
-## Quick Start
+## Exact `BW16 / 4·BW16` Bit Layout (32 bits per 16D block)
 
-### 1. Requirements
+We use the canonical Barnes-Wall lattice construction:
 
-- Python 3.10 or higher
-- `pip`
+$$BW_{16} = \left\{ y \in \mathbb{Z}^{16} : (y \bmod 2) \in RM(1, 4),\;\; \sum_{i=1}^{16} y_i \equiv 0 \pmod{4} \right\}$$
 
-### 2. Install dependencies
+Because $16$ divides `head_dim=64, 128, 256` evenly, there is **zero padding overhead**. Each 16D block maps bijectively onto one `uint32`:
+
+| Bits | Count | Meaning |
+|---|---|---|
+| `[0..4]` | 5 | `c_idx ∈ {0..31}` — `RM(1,4)` affine codeword index |
+| `[5..19]` | 15 | `b[0..14]` of `((y − c) / 2) mod 2` (`b[15]` recovered by parity) |
+| `[20..30]` | 11 | Non-pivot bits of `u = (y − c − 2b) / 4 mod RM(1,4)` |
+| `[31]` | 1 | Mod-4 parity `p = ((sum(u) − sum(v0)) // 2) & 1` |
+
+**Unpack:** `y_rep = c + 2b + 4(v0 + 2p·e₀)`, reduced to the unique zero-bias dithered Voronoi representative `y = y_rep − 4·Q_BW16(y_rep/4 ± eps)`.
+
+---
+
+## Honest Trade-offs & Open Work
+
+- **Encode speed:** `BW16` Triton fused encode (`0.352 µs/vec`) is ~`31×` faster than eager PyTorch (`~10.9 µs`), but still slower than PyTorch `TurboQuant-2b` (`0.028 µs/vec`) because of the 8-step pullback loop. Decode (`0.020 µs/vec`) is already faster than `TurboQuant`.
+- **Voronoi boundary loss:** Strict tie-free `BW16 / 4·BW16` drops ~`0.53 dB` vs un-dithered simulation (`10.93 → 10.40 dB`). Replacing Voronoi pullback with a **spherical-shell index** over the $2^{32}$ smallest-norm `BW16` points is the clearest next win.
+- **Layer 0 outliers:** Like `TurboQuant`, `KIVI`, `KVQuant`, and `RotateKV`, modern models such as `Qwen2.5-1.5B` exhibit extreme Layer 0 Key outliers (`max|K| = 321.25` vs median `1.34`, `240×`), so Layer 0 is kept in FP16 for all compared methods.
+
+---
+
+## Related Work Checked on arXiv
+
+- **TurboQuant** (Zandieh et al., ICLR 2026) — random rotation + Lloyd-Max scalar quantization + 1-bit QJL.
+- **E8 Lattice KV-Cache** (Nedelkoski et al., [`arXiv:2610.15384`](https://arxiv.org/abs/2610.15384)) — 8D $E_8$ lattice KV compression (`k2v2`).
+- **Leech Lattice $\Lambda_{24}$ (Weights only)** — [`arXiv:2603.11021`](https://arxiv.org/abs/2603.11021), [`arXiv:2609.02652`](https://arxiv.org/abs/2609.02652), [`arXiv:2609.35465`](https://arxiv.org/abs/2609.35465).
+
+No arXiv paper was found combining **16D Barnes-Wall ($BW_{16}$)** with online **KV-cache quantization**.
+
+---
+
+## Quick Start (Reproduce on Colab T4 or any CUDA GPU)
 
 ```bash
-pip install -r requirements.txt
+pip install torch transformers accelerate datasets matplotlib triton
+
+# 1. Original V11 vs TurboQuant & outlier diagnostic (proves Layer 0 outlier effect)
+python benchmarks/gpu_turboquant_vs_e8.py
+
+# 2. BW16 vs E8 vs TurboQuant on Qwen2.5-1.5B (k2v2 / k3v2 / k3v3)
+python benchmarks/gpu_lattice_bw16_vs_e8_vs_turboquant.py
+
+# 3. 3-model x 3-seed + KIVI + Needle-in-a-Haystack
+python benchmarks/gpu_step2_multimodel_niah.py
+
+# 4. Bit-exact uint32 packer + real GPU VRAM proof (6.19x reduction)
+python benchmarks/gpu_step1_uint32_vram_proof.py
+
+# 5. Fused Triton GPU kernel (157.9x speedup, exactness & throughput)
+python benchmarks/gpu_step3_triton_bw16.py
 ```
 
-Or install the minimal dependencies directly:
+---
 
-```bash
-pip install numpy scipy
-```
+## Legacy Files (Historical Research Prototypes)
 
-### 3. Run the original HS benchmark
-
-From the repository root:
-
-```bash
-python .\src\higman_sims_quant.py
-```
-
-If you `cd` into `src`, you can also run:
-
-```bash
-python .\higman_sims_quant.py
-```
-
-Expected behavior:
-
-- the script builds the Golay-derived HS embedding once
-- runs a decode-scaling check
-- prints benchmark tables for several dimensions
-
-Exact timing and quality numbers will vary by machine, Python version, and random seed.
-
-### 4. Use it in your own code
-
-From the repository root:
-
-```python
-from src.higman_sims_quant import HybridQuantizer
-import numpy as np
-
-qz = HybridQuantizer(dim=768, bits_residual=2, verbose=True)
-
-vectors = np.random.randn(100, 768).astype(np.float64)
-
-compressed = qz.encode(vectors)
-reconstructed = qz.decode(compressed)
-
-mse = np.mean((vectors - reconstructed) ** 2)
-print(f"MSE: {mse:.4f}")
-print(f"Bits per vector: {qz.bits_per_vector()}")
-print(f"Compression ratio: {qz.compression_ratio():.2f}x")
-print(f"Overhead: {qz.overhead_bits()} bits")
-```
-
-### 5. Use the raw 22D quantizer directly
-
-```python
-from src.higman_sims_quant import HSQuantizer
-import numpy as np
-
-qz = HSQuantizer(bits_residual=2, verbose=True)
-
-x = np.random.randn(50, 22).astype(np.float64)
-
-ids, residual_codes = qz.encode(x)
-x_hat = qz.decode(ids, residual_codes)
-
-print(f"Vertex ID range: {ids.min()}..{ids.max()}")
-print(f"Bits per 22D vector: {qz.bits_per_vector()}")
-```
-
-## What This Project Is
-
-This project explores a hybrid quantization idea:
-
-1. Use a fixed analytic 22D codebook derived from the Higman-Sims graph as a coarse quantizer.
-2. Quantize only the residual error with a small scalar code.
-
-The codebook is implicit rather than learned. Encoder and decoder both reconstruct it from the same mathematical construction, so there is no transmitted learned-codebook payload in the original HS prototype.
-
-This repository is about:
-
-- analytic codebooks
-- graph- and design-based geometry
-- compact reconstruction
-- bitrate accounting
-- decode simplicity
-
-This repository's performance is currently compared to scalar baseline.
-
-## High-Level Idea
-
-Instead of quantizing each dimension independently from the start, the HS prototype first snaps a 22D input vector to the nearest point in a fixed 100-point spherical code derived from the Higman-Sims graph. The residual error is then quantized with a scalar residual code.
-
-The motivation is simple:
-
-- if the coarse codebook already captures a useful part of the vector geometry
-- the remaining residual is smaller
-- and the scalar stage has less work to do
-
-## Technical Overview
-
-### Step 1: Extended Golay code
-
-The construction starts from the binary extended Golay code `[24, 12, 8]`.
-
-- It has `2^12 = 4096` codewords.
-- Exactly `759` of them have Hamming weight `8`.
-- Those weight-8 codewords are the octads of the large Witt design `S(5, 8, 24)`.
-
-In the implementation this is generated directly from a fixed systematic generator matrix.
-
-### Step 2: Steiner system `S(3, 6, 22)`
-
-Fix two points in the `S(5, 8, 24)` design, then restrict to octads containing both of them. Removing those fixed points yields `77` six-element blocks on the remaining `22` points.
-
-That gives the Steiner system `S(3, 6, 22)` used by the next stage of the construction.
-
-### Step 3: Higman-Sims graph
-
-From the `S(3, 6, 22)` blocks, the code builds the Higman-Sims graph with `100` vertices:
-
-- `1` special vertex
-- `22` point vertices
-- `77` block vertices
-
-The resulting graph is the strongly regular graph `srg(100, 22, 0, 6)`.
-
-### Step 4: Spectral embedding
-
-The Higman-Sims adjacency matrix has three eigenvalues:
-
-- `22` with multiplicity `1`
-- `2` with multiplicity `77`
-- `-8` with multiplicity `22`
-
-The implementation uses the `-8` eigenspace to build a `100 x 22` embedding matrix. Each row becomes one coarse codebook vector.
-
-This gives a highly symmetric 22D spherical configuration that is useful as an implicit coarse codebook.
-
-### Step 5: Encoding a 22D vector
-
-For one 22D input vector `x`:
-
-1. Compute all scores `x @ V.T`.
-2. Pick the nearest HS vertex ID.
-3. Use that row of `V` as the coarse approximation.
-4. Compute the residual `x - coarse`.
-5. Quantize the residual with `bits_residual` bits per dimension.
-
-The output is:
-
-- one 7-bit vertex ID
-- plus residual codes
-
-### Step 6: Decoding
-
-Decoding a 22D chunk consists of:
-
-1. one row lookup from the fixed `100 x 22` embedding matrix
-2. residual dequantization
-3. vector addition
-
-For higher dimensions, the implementation pads to a multiple of `22`, splits into chunks, and applies the same process per chunk.
-
-## What "O(1) decode" Means Here
-
-In this repository, `O(1)` decode means constant-time lookup with respect to the codebook size for one 22D chunk:
-
-- decode does not search all 100 vertices
-- it simply reads the row identified by the stored ID
-
-Decode still scales linearly with:
-
-- batch size
-- number of chunks
-- total dimension
-
-So for full vectors, decode is constant per chunk and linear in the number of chunks.
-
-## Original HS Prototype Numbers
-
-For the original `higman_sims_quant.py` prototype with `bits_residual = 2`:
-
-| Dimension | Bits/vector | Compression ratio |
-| --- | ---: | ---: |
-| 22 | 51 | 13.80x |
-| 64 | 153 | 13.39x |
-| 768 | 1785 | 13.77x |
-| 4096 | 9537 | 13.74x |
-
-These are properties of the original HS chunked codec in this repository.
-
-## Benchmark Interpretation
-
-The original script prints a comparison compared to scalar baseline.
-
-The correct way to read that comparison is:
-
-- it is a local benchmark inside this repository
-- it is useful for internal iteration
-
-So a safe summary is:
-
-- the original HS prototype can look better than a simple local scalar baseline on some synthetic reconstruction metrics
-
-## Why the Codebook Overhead Is Called "Implicit"
-
-In the original HS prototype, the codebook is not learned from data and is not serialized with the compressed payload. Instead, both encoder and decoder rebuild it from the same deterministic construction:
-
-Golay generator matrix -> octads -> `S(3, 6, 22)` blocks -> HS adjacency matrix -> eigendecomposition -> 22D embedding
-
-That is why the original implementation describes the coarse codebook as implicit.
-
-## Project Structure
-
-```text
-src/
-  higman_sims_quant.py       Original HS implicit spectral quantizer
-  higman_sims_quant_v2.py    Follow-up experiment
-  higman_sims_quant_v3.py    Equal-bitrate diagnostics
-  higman_sims_quant_v4.py    Direction-first variant
-  higman_sims_quant_v5.PY    Historical experiment with known quality issues
-  higman_sims_quant_v6.py    E8-based reference prototype
-  higman_sims_quant_v7.py    Latest norm-split E8 research prototype
-
-tests/
-  *.test.py                  Construction and graph checks
-
-docs/
-  *.md / *.html             Historical notes and benchmark artifacts
-```
-
-## Main Classes
-
-### `HSQuantizer`
-
-Core 22D quantizer.
-
-- builds the HS embedding
-- encodes `(N, 22)` arrays into IDs plus residual codes
-- decodes by row lookup plus residual reconstruction
-
-### `HybridQuantizer`
-
-Wrapper for arbitrary dimension.
-
-- pads to a multiple of 22
-- chunks the input
-- applies `HSQuantizer` to each chunk
-
-### `CompressedVector`
-
-Named tuple holding:
-
-- `ids`
-- `codes`
-- original dimension
-- batch size
-
-## Known Limitations
-
-- The main benchmark is synthetic Gaussian data.
-- The original encoder still uses a direct nearest-vertex search over all 100 HS vertices.
-- Chunking high-dimensional vectors into independent 22D blocks ignores cross-chunk correlation.
-- The residual stage is still a simple scalar quantizer.
-- Later experimental versions in this repository show that bitrate accounting must be handled very carefully.
-
-## Suggested Next Steps
-
-- evaluate on real embeddings or geometry data
-- test retrieval metrics and application-level metrics
-- improve search speed on the coarse codebook
-- improve the residual stage
-- establish formal benchmarks compared to scalar baseline if a paper-level claim is needed
-
-## Public Release Checklist
-
-If you are deciding whether to make the repository public, use [docs/PUBLIC_RELEASE_CHECKLIST.md](docs/PUBLIC_RELEASE_CHECKLIST.md).
-
-## Legal
-
-- License: [LICENSE](LICENSE)
-- Disclaimer: [DISCLAIMER.md](DISCLAIMER.md)
-- Terms and Conditions: [TERMS_AND_CONDITIONS.md](TERMS_AND_CONDITIONS.md)
-
-## References
-
-1. D. G. Higman and C. C. Sims, "A simple group of order 44,352,000."
-2. A. E. Brouwer, A. M. Cohen, and A. Neumaier, *Distance-Regular Graphs*.
-3. P. Delsarte, "An algebraic approach to the association schemes of coding theory."
-4. J. H. Conway and N. J. A. Sloane, *Sphere Packings, Lattices and Groups*.
-5. Previous scalar quantization methods, for context only; this repository focuses on performance compared to scalar baseline.
+- [`src/higman_sims_quant_v11.py`](src/higman_sims_quant_v11.py): Earlier single-shell E8 residual prototype (uses random Householder reflections and a fixed E8 codebook, *not* learned rotations or k-means). The double-divide and rotation-order outlier bugs in `V11Engine` were fixed in commit `1588d33`.
+- [`paper/research_paper.md`](paper/research_paper.md) & [`paper/main.tex`](paper/main.tex): Early historical draft documenting the initial V11 prototype (reports compression vs FP32 instead of FP16; predates the `BW16` T4 results above).
+- [`docs/hybridethining.md`](docs/hybridethining.md): Historical note documenting early prototype limitations.
 
 ## License
 
-This repository is licensed under the MIT License. See [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE), [DISCLAIMER.md](DISCLAIMER.md), and [TERMS_AND_CONDITIONS.md](TERMS_AND_CONDITIONS.md).
