@@ -117,11 +117,18 @@ python benchmarks/gpu_step3_triton_bw16.py
 
 ---
 
-## Legacy Files (Historical Research Prototypes)
+## Repository Structure
 
-- [`src/higman_sims_quant_v11.py`](src/higman_sims_quant_v11.py): Earlier single-shell E8 residual prototype (uses random Householder reflections and a fixed E8 codebook, *not* learned rotations or k-means). The double-divide and rotation-order outlier bugs in `V11Engine` were fixed in commit `1588d33`.
-- [`paper/research_paper.md`](paper/research_paper.md) & [`paper/main.tex`](paper/main.tex): Early historical draft documenting the initial V11 prototype (reports compression vs FP32 instead of FP16; predates the `BW16` T4 results above).
-- [`docs/hybridethining.md`](docs/hybridethining.md): Historical note documenting early prototype limitations.
+```text
+benchmarks/
+├── gpu_turboquant_vs_e8.py                 # Original V11 vs TurboQuant + Layer 0 outlier diagnostic
+├── gpu_lattice_bw16_vs_e8_vs_turboquant.py # BW16 vs E8 vs TurboQuant (k2v2 / k3v2 / k3v3)
+├── gpu_step1_uint32_vram_proof.py          # Bit-exact uint32 packer + real 6.19x GPU VRAM proof
+├── gpu_step2_multimodel_niah.py            # 3-model x 3-seed + KIVI + Needle-in-a-Haystack
+└── gpu_step3_triton_bw16.py                # Fused Triton GPU kernel (157.9x speedup)
+```
+
+*(Earlier Higman-Sims / single-shell E8 `V11` prototypes, drafts, and scratch logs were removed during cleanup and remain recoverable in git history, e.g., `git show 1588d33:src/higman_sims_quant_v11.py`.)*
 
 ## License
 
