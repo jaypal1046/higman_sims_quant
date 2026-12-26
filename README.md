@@ -36,7 +36,7 @@ Zero-bias alternating-sign dither (`±eps` per block index, 0 extra bits) fixes 
 ### 2. Multi-Model × 3-Seed Evaluation (`mean ± std`, Layer 0 FP16)
 Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_multimodel_niah.py) across `seeds = [42, 123, 999]` (note: Step 2 uses the un-dithered Voronoi simulation, which reports ~`0.35–0.7 dB` higher SNR than strictly dithered zero-tie packing for both `E8` and `BW16`; see Step 1 above for exact packed bytes):
 
-| Model (`head_dim`) | Mode | `KIVI` *(+0.25–0.375 bpd)* | `TurboQuant` | `E8` (`arXiv:2610.15384`) | **`BW16`** |
+| Model (`head_dim`) | Mode | `KIVI` *(+0.250 bpd)* | `TurboQuant` | `E8` (`arXiv:2610.15384`) | **`BW16`** |
 |---|---|---:|---:|---:|---:|
 | **Qwen2.5-1.5B** (`128`), *FP16 = `13.409`* | `k2v2` K SNR | 12.73 | 9.29 ± 0.06 | 10.43 ± 0.13 | **10.75 ± 0.05** |
 | | `k2v2` PPL | 31.528 | 37.282 ± 3.123 | **26.969 ± 0.640** | 27.014 ± 1.182 |
@@ -116,6 +116,11 @@ python benchmarks/gpu_step3_triton_bw16.py
 ```
 
 ---
+
+## Paper
+
+- **Markdown version:** [`paper/research_paper.md`](paper/research_paper.md)
+- **IEEE/arXiv LaTeX source (Overleaf-ready):** [`paper/main.tex`](paper/main.tex)
 
 ## Repository Structure
 
