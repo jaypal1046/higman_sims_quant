@@ -127,19 +127,23 @@ def pack_bw16_uint32(y_int: torch.Tensor, bits_mat: torch.Tensor) -> torch.Tenso
     return code.to(torch.int32)
 
 
-def _dither(device: str) -> torch.Tensor:
-    # Fixed irrational-like dither well above float32 rounding (1e-7) and far below
-    # nearest half-integer Voronoi gap (0.25): guarantees exact translation invariance!
-    return torch.tensor(
+def _dither(n_blocks: int, device: str) -> torch.Tensor:
+    # Zero-bias alternating-sign irrational dither:
+    #   - Constant per-block index (decoder knows exact sign from block position, 0 extra bits!)
+    #   - Breaks exact Voronoi-face ties consistently mod 4*BW16 (100% bit-exact!)
+    #   - Cancels systematic directional bias across blocks (even/odd pairs sum to 0!)
+    base = torch.tensor(
         [math.sqrt(p) * 1e-3 for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)],
         dtype=torch.float32,
         device=device,
-    ).unsqueeze(0)
+    )
+    signs = torch.where((torch.arange(n_blocks, device=device) & 1) == 0, 1.0, -1.0).unsqueeze(1)
+    return signs * base.unsqueeze(0)
 
 
 def reduce_to_v4bw16(y_rep: torch.Tensor, rm: torch.Tensor) -> torch.Tensor:
-    """Unique canonical representative of coset y_rep + 4*BW16 inside V(4*BW16)."""
-    eps = _dither(y_rep.device)
+    """Unique canonical representative of coset y_rep + 4*BW16 inside zero-bias V(4*BW16)."""
+    eps = _dither(y_rep.shape[0], y_rep.device)
     return y_rep - 4.0 * q_bw16(y_rep * 0.25 + eps, rm)
 
 
@@ -210,13 +214,14 @@ class PackedBW16KVCache2Bit:
         self.alpha, self.wiener = self._tune_alpha()
 
     def _in_strict_voronoi(self, z: torch.Tensor) -> torch.Tensor:
-        # Must match the EXACT same dithered Voronoi cell used by unpack_bw16_uint32!
-        q4 = q_bw16(z * 0.25 + _dither(z.device), self.rm)
+        # Must match the EXACT same per-block zero-bias dither used by unpack_bw16_uint32!
+        q4 = q_bw16(z * 0.25 + _dither(z.shape[0], z.device), self.rm)
         return q4.pow(2).sum(dim=-1) < 1e-6
 
     def _quantize_to_strict_cell(self, blocks: torch.Tensor, alpha: float) -> torch.Tensor:
+        eps_all = _dither(blocks.shape[0], blocks.device)
         z = q_bw16(blocks * alpha, self.rm)
-        ok = self._in_strict_voronoi(z)
+        ok = q_bw16(z * 0.25 + eps_all, self.rm).pow(2).sum(dim=-1) < 1e-6
         cs = alpha
         for _ in range(14):
             if ok.all():
@@ -226,7 +231,7 @@ class PackedBW16KVCache2Bit:
             zb = q_bw16(blocks[bad] * cs, self.rm)
             z = z.clone()
             z[bad] = zb
-            ok_b = self._in_strict_voronoi(zb)
+            ok_b = q_bw16(zb * 0.25 + eps_all[bad], self.rm).pow(2).sum(dim=-1) < 1e-6
             ok = ok.clone()
             ok[bad] = ok_b
         if not ok.all():
@@ -371,7 +376,11 @@ def main():
         p1 = q_d8(x); p2 = q_d8(x - 0.5) + 0.5
         return torch.where((x - p1).pow(2).sum(dim=-1, keepdim=True) <= (x - p2).pow(2).sum(dim=-1, keepdim=True), p1, p2)
 
-    eps8 = torch.tensor([math.sqrt(p) * 1e-3 for p in (2, 3, 5, 7, 11, 13, 17, 19)], dtype=torch.float32, device=DEVICE).unsqueeze(0)
+    eps8_base = torch.tensor([math.sqrt(p) * 1e-3 for p in (2, 3, 5, 7, 11, 13, 17, 19)], dtype=torch.float32, device=DEVICE)
+
+    def _eps8(n_blocks: int) -> torch.Tensor:
+        s = torch.where((torch.arange(n_blocks, device=DEVICE) & 1) == 0, 1.0, -1.0).unsqueeze(1)
+        return s * eps8_base.unsqueeze(0)
 
     class PackedE8ZeroTie:
         def __init__(self, dim: int, seed: int):
@@ -392,15 +401,16 @@ def main():
             self.alpha, self.wiener = best_a, best_w
 
         def _q_blk(self, blk: torch.Tensor, a: float) -> torch.Tensor:
+            e8_all = _eps8(blk.shape[0])
             z = q_e8(blk * a)
-            ok = q_e8(z * 0.25 + eps8).pow(2).sum(dim=-1) < 1e-6
+            ok = q_e8(z * 0.25 + e8_all).pow(2).sum(dim=-1) < 1e-6
             cs = a
             for _ in range(14):
                 if ok.all(): break
                 bad = ~ok; cs *= 0.92
                 zb = q_e8(blk[bad] * cs)
                 z = z.clone(); z[bad] = zb
-                ok = ok.clone(); ok[bad] = q_e8(zb * 0.25 + eps8).pow(2).sum(dim=-1) < 1e-6
+                ok = ok.clone(); ok[bad] = q_e8(zb * 0.25 + e8_all[bad]).pow(2).sum(dim=-1) < 1e-6
             if not ok.all(): z[~ok] = 0.0
             return z
 
@@ -408,9 +418,9 @@ def main():
             Xf = X.float()
             nrm = torch.linalg.norm(Xf, dim=-1, keepdim=True)
             rot = (Xf / nrm.clamp_min(1e-12)) @ self.PiT
-            z = self._q_blk(rot.reshape(-1, 8), self.alpha)
-            # Zero-tie canonicalization (exact bijection mod 4*E8)
-            z = z - 4.0 * q_e8(z * 0.25 + eps8)
+            blk = rot.reshape(-1, 8)
+            z = self._q_blk(blk, self.alpha)
+            z = z - 4.0 * q_e8(z * 0.25 + _eps8(blk.shape[0]))
             return ((z * (self.wiener / self.alpha)).reshape(-1, self.dim) @ self.Pi) * nrm
 
     class PackedTQ2:
