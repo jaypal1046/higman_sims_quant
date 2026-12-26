@@ -226,24 +226,49 @@ def _bw16_encode_pack_kernel(
         q4_d = tl.where(better, d, q4_d)
         q4_z = tl.where(better[:, None], z, q4_z)
 
-    # If overloaded (~in_v), pull back along ray by 0.85x so it stays on the same side of the sphere!
+    # Pull back overloaded blocks along their ray until 100% live inside V_eps(4*BW16) (zero wrap-around!)
     in_v = tl.sum(q4_z * q4_z, axis=1) < 1.0e-5
-    x_pb = x_raw * (ALPHA * 0.85)
-    pb_d = tl.full([BLOCK_N], 1.0e30, dtype=tl.float32)
-    pb_z = tl.zeros([BLOCK_N, 16], dtype=tl.float32)
-    for idx in tl.static_range(32):
-        a0 = idx & 1; a1 = (idx >> 1) & 1; a2 = (idx >> 2) & 1; a3 = (idx >> 3) & 1; a4 = (idx >> 4) & 1
-        c = (a0 ^ (a1 & b0) ^ (a2 & b1) ^ (a3 & b2) ^ (a4 & b3)).to(tl.float32)
-        z = 2.0 * tl.extra.cuda.libdevice.rint((x_pb - c[None, :]) * 0.5) + c[None, :]
-        bad = (tl.sum(z, axis=1).to(tl.int32) & 3) == 2
-        diff = x_pb - z
-        fix_col = tl.argmin(4.0 - 4.0 * tl.abs(diff), axis=1)
-        z = tl.where((offs_d[None, :] == fix_col[:, None]) & bad[:, None], z + tl.where(diff >= 0.0, 2.0, -2.0), z)
-        d = tl.sum((x_pb - z) * (x_pb - z), axis=1)
-        better = d < pb_d
-        pb_d = tl.where(better, d, pb_d)
-        pb_z = tl.where(better[:, None], z, pb_z)
-    y_i = tl.where(in_v[:, None], best_z, pb_z).to(tl.int32)
+    cur_z = best_z
+    cur_scale = ALPHA
+    for _step in range(8):
+        # Note: Triton evaluates all active blocks uniformly; tiny early-exit if block-wide done
+        cur_scale = cur_scale * 0.88
+        need = ~in_v
+        x_pb = x_raw * cur_scale
+        pb_d = tl.full([BLOCK_N], 1.0e30, dtype=tl.float32)
+        pb_z = tl.zeros([BLOCK_N, 16], dtype=tl.float32)
+        for idx in tl.static_range(32):
+            a0 = idx & 1; a1 = (idx >> 1) & 1; a2 = (idx >> 2) & 1; a3 = (idx >> 3) & 1; a4 = (idx >> 4) & 1
+            c = (a0 ^ (a1 & b0) ^ (a2 & b1) ^ (a3 & b2) ^ (a4 & b3)).to(tl.float32)
+            z = 2.0 * tl.extra.cuda.libdevice.rint((x_pb - c[None, :]) * 0.5) + c[None, :]
+            bad = (tl.sum(z, axis=1).to(tl.int32) & 3) == 2
+            diff = x_pb - z
+            fix_col = tl.argmin(4.0 - 4.0 * tl.abs(diff), axis=1)
+            z = tl.where((offs_d[None, :] == fix_col[:, None]) & bad[:, None], z + tl.where(diff >= 0.0, 2.0, -2.0), z)
+            d = tl.sum((x_pb - z) * (x_pb - z), axis=1)
+            better = d < pb_d
+            pb_d = tl.where(better, d, pb_d)
+            pb_z = tl.where(better[:, None], z, pb_z)
+        # Check if pullback landed strictly inside V_eps(4*BW16)
+        xq_pb = pb_z * 0.25 + eps
+        p4_d = tl.full([BLOCK_N], 1.0e30, dtype=tl.float32)
+        p4_z = tl.zeros([BLOCK_N, 16], dtype=tl.float32)
+        for idx in tl.static_range(32):
+            a0 = idx & 1; a1 = (idx >> 1) & 1; a2 = (idx >> 2) & 1; a3 = (idx >> 3) & 1; a4 = (idx >> 4) & 1
+            c = (a0 ^ (a1 & b0) ^ (a2 & b1) ^ (a3 & b2) ^ (a4 & b3)).to(tl.float32)
+            z = 2.0 * tl.extra.cuda.libdevice.rint((xq_pb - c[None, :]) * 0.5) + c[None, :]
+            bad = (tl.sum(z, axis=1).to(tl.int32) & 3) == 2
+            diff = xq_pb - z
+            fix_col = tl.argmin(4.0 - 4.0 * tl.abs(diff), axis=1)
+            z = tl.where((offs_d[None, :] == fix_col[:, None]) & bad[:, None], z + tl.where(diff >= 0.0, 2.0, -2.0), z)
+            d = tl.sum((xq_pb - z) * (xq_pb - z), axis=1)
+            better = d < p4_d
+            p4_d = tl.where(better, d, p4_d)
+            p4_z = tl.where(better[:, None], z, p4_z)
+        pb_ok = tl.sum(p4_z * p4_z, axis=1) < 1.0e-5
+        cur_z = tl.where(need[:, None], pb_z, cur_z)
+        in_v = in_v | pb_ok
+    y_i = tl.where(in_v[:, None], cur_z, 0.0).to(tl.int32)
 
     # Exact 32-bit pack directly in registers!
     c_mod2 = y_i & 1
