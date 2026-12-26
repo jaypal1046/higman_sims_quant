@@ -1,17 +1,24 @@
-\documentclass[conference]{IEEEtran}
+\documentclass[11pt,a4paper]{article}
 \usepackage[utf8]{inputenc}
+\usepackage[margin=0.85in]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{booktabs}
+\usepackage{array}
 \usepackage{hyperref}
 \usepackage{graphicx}
 \usepackage{microtype}
+\usepackage{caption}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
 
-\title{Bit-Exact 16-Dimensional Barnes--Wall ($BW_{16}$) Lattice Quantization for Low-Bit Online KV-Cache Compression}
+\title{\textbf{Bit-Exact 16-Dimensional Barnes--Wall ($BW_{16}$) Lattice Quantization\\for Low-Bit Online KV-Cache Compression}}
 
-\author{\IEEEauthorblockN{Jay Pal}
-\IEEEauthorblockA{Independent Researcher\\
+\author{Jayprakash Pal\\
+Independent Researcher\\
 \url{https://github.com/jaypal1046/higman_sims_quant}}
-}
+
+\date{December 2026}
 
 \begin{document}
 \maketitle
@@ -20,9 +27,10 @@
 Key-value (KV) cache memory dominates long-context large language model (LLM) inference. Recent data-oblivious methods compress KV caches using random orthogonal rotations followed by coordinate-wise scalar Lloyd--Max quantization (\textsc{TurboQuant}, ICLR 2026) or 8-dimensional $E_8$ lattice quantization (\texttt{arXiv:2610.15384}). We investigate whether moving from 8D to the denser \textbf{16-dimensional Barnes--Wall lattice ($BW_{16}$)} improves rate-distortion quality, downstream perplexity, and practical packed GPU memory efficiency for online KV-cache compression. Because $16$ divides modern transformer head dimensions ($d \in \{64, 128, 256\}$) exactly, $BW_{16}$ introduces zero padding overhead. We present: (1) an exact, parallel 32-coset Reed--Muller $\mathrm{RM}(1,4)$ nearest-lattice-point decoder whose measured normalized second moment matches theory ($G = 0.06833$ vs.\ $0.06830$); (2) a \textbf{bijective 32-bit \texttt{uint32} codec} for $BW_{16}/4BW_{16}$ ($2.000$ bits/dim payload + FP16 vector norm) verified bit-exact ($\max|y_{\mathrm{unpacked}} - y_{\mathrm{true}}| = 0.0$) over $100{,}000$ random 16D blocks; (3) a \textbf{zero-bias alternating-sign dither} that eliminates Voronoi boundary-face bias and reduces packed perplexity from $42.110 \to 32.670$ ($-9.44$) for $BW_{16}$ and $59.091 \to 34.012$ ($-25.08$) for $E_8$; and (4) a \textbf{fused Triton GPU kernel} achieving $157.9\times$ speedup over eager PyTorch for nearest-lattice search ($0.016\,\mu\text{s}$ per 128D vector on Tesla T4) and $0.020\,\mu\text{s/vec}$ fused unpack+decode. On real GPU allocations for \textsc{Qwen2.5-1.5B} at $65{,}536$ tokens (Layer~0 FP16), packed $BW_{16}$ $k_2v_2$ reduces KV-cache VRAM by $\mathbf{6.19\times}$ ($1{,}816.80 \to 293.50\text{ MB}$). Across \textsc{Qwen2.5-1.5B}, \textsc{SmolLM2-1.7B}, and \textsc{TinyLlama-1.1B} on \texttt{Salesforce/wikitext} ($3$ seeds), $BW_{16}$ consistently outperforms \textsc{TurboQuant} and \textsc{KIVI} on SNR, attention KL, and perplexity, outperforms $E_8$ on key SNR ($+0.27$ to $+0.55\text{ dB}$) and KL across all $6/6$ settings, and achieves the best strictly bit-exact packed $k_2v_2$ quality ($10.40\text{ dB}$ SNR, PPL $32.670$ vs.\ $33.662$ \textsc{TurboQuant} and $34.012$ $E_8$). We also report honest negative findings and trade-offs regarding Voronoi boundary loss, encode latency, and single-seed retrieval variance.
 \end{abstract}
 
-\begin{IEEEkeywords}
-KV-cache compression, vector quantization, Barnes--Wall lattice, LLM inference, Triton GPU kernels
-\end{IEEEkeywords}
+\textbf{Keywords:} KV-cache compression, vector quantization, Barnes--Wall lattice, LLM inference, Triton GPU kernels.
+\medskip
+\hrule
+\medskip
 
 \section{Introduction}
 Autoregressive LLM serving caches key and value tensors across layers and past tokens, growing linearly with sequence length and batch size. At long contexts, KV-cache capacity and memory bandwidth dominate inference cost.
@@ -101,11 +109,11 @@ On $100{,}000$ random 16D blocks on Tesla T4, \texttt{pack\_bw16\_uint32} $\to$ 
 
 Table~\ref{tab:packed} compares strictly bit-exact packed $k_2v_2$ codecs on the identical \textsc{Qwen2.5-1.5B} WikiText-2 slice (FP16 PPL $= 13.409$). Zero-bias alternating dither cuts $E_8$ perplexity by $-25.08$ and $BW_{16}$ by $-9.44$, making $BW_{16}$ the best method on both SNR and perplexity.
 
-\begin{table}[t]
+\begin{table}[htbp]
 \centering
 \caption{Strictly bit-exact packed $k_2v_2$ (\textsc{Qwen2.5-1.5B}, same slice, Layer~0 FP16).}
 \label{tab:packed}
-\begin{tabular}{@{}lcccc@{}}
+\begin{tabular}{lcccc}
 \toprule
 Method & All / Q bpd & SNR (dB) & PPL (biased) & PPL ($\pm\boldsymbol{\epsilon}$) \\
 \midrule
@@ -120,11 +128,11 @@ $E_8$ $k_2v_2$ (\texttt{uint16}) & 2.621 / 2.125 & 9.81 & 59.091 & 34.012 \\
 \subsection{Single-Model Voronoi Simulation ($k_2v_2, k_3v_2, k_3v_3$)}
 Table~\ref{tab:sim_qwen} shows un-dithered Voronoi simulation results on \textsc{Qwen2.5-1.5B} (FP16 PPL $= 13.081$). On clean Gaussian data ($d=128, N=8{,}192$), $BW_{16}$ reaches $10.93\text{ dB}$ at $2.125\text{ bpd}$ ($+1.57\text{ dB}$ over \textsc{TurboQuant} $9.36\text{ dB}$, $+0.39\text{ dB}$ over $E_8$ $10.54\text{ dB}$) and $16.17\text{ dB}$ at $3.125\text{ bpd}$ ($+1.48\text{ dB}$ over \textsc{TurboQuant} $14.69\text{ dB}$, $+0.44\text{ dB}$ over $E_8$ $15.73\text{ dB}$).
 
-\begin{table}[t]
+\begin{table}[htbp]
 \centering
 \caption{\textsc{Qwen2.5-1.5B} Voronoi simulation on \texttt{Salesforce/wikitext} (Layer~0 FP16).}
 \label{tab:sim_qwen}
-\begin{tabular}{@{}lcccccc@{}}
+\begin{tabular}{lcccccc}
 \toprule
 Method & Q bpd & K SNR & V SNR & Attn KL & OutSNR & PPL \\
 \midrule
@@ -148,11 +156,12 @@ $BW_{16}$ $k_3v_3$ & 3.125 & \textbf{16.06} & \textbf{16.20} & \textbf{0.0891} &
 \subsection{Multi-Model $\times$ 3-Seed Evaluation \& NIAH}
 Table~\ref{tab:multi} reports mean $\pm$ std across seeds $\{42, 123, 999\}$. $BW_{16}$ beats \textsc{TurboQuant} on $6/6$ cells (up to $-11.41$ PPL and $+1.68\text{ dB}$ K SNR), beats \textsc{KIVI} on $6/6$ PPL cells while using $0.250$ \emph{fewer} bits/dim, and beats $E_8$ on K SNR ($+0.27$ to $+0.55\text{ dB}$) and attention KL on all $6/6$ cells (statistically significant outside std). On perplexity, $BW_{16}$ beats $E_8$ outside std on \textsc{SmolLM2} $k_2v_2$ ($-1.64$) and \textsc{TinyLlama} $k_2v_2$ ($-0.58$), while tying on \textsc{Qwen2.5} and $k_3v_2$.
 
-\begin{table*}[t]
+\begin{table}[htbp]
 \centering
 \caption{Multi-model $\times$ 3-seed evaluation (\texttt{Salesforce/wikitext}, Layer~0 FP16). \textsc{KIVI} uses $+0.250$ bpd more metadata than the rotated methods on both $d=128$ and $d=64$.}
 \label{tab:multi}
-\begin{tabular}{@{}llcccc@{}}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccc}
 \toprule
 Model ($d$, FP16 PPL) & Metric & \textsc{KIVI} (1 run) & \textsc{TurboQuant} & $E_8$ (\texttt{2610.15384}) & \textbf{$BW_{16}$} \\
 \midrule
@@ -171,19 +180,20 @@ Model ($d$, FP16 PPL) & Metric & \textsc{KIVI} (1 run) & \textsc{TurboQuant} & $
  & $k_3v_2$ K SNR / KL & 19.50 / 0.0224 & $14.74\pm0.06$ / 0.0472 & $15.88\pm0.04$ / 0.0361 & $\mathbf{16.42\pm0.02}$ / \textbf{0.0316} \\
  & $k_3v_2$ PPL & 12.114 & $12.775\pm0.116$ & $\mathbf{11.915\pm0.076}$ & $11.966\pm0.110$ \\
 \bottomrule
-\end{tabular}
-\end{table*}
+\end{tabular}%
+}
+\end{table}
 
 On Needle-in-a-Haystack retrieval (\textsc{Qwen2.5-1.5B}, $\sim$2K tokens, 5 depths $\times$ 2 passcodes = 10 trials, 1 seed), all rotated methods match FP16 ($100\%$) at $k_3v_2$ vs.\ \textsc{KIVI} ($80\%$). At $k_2v_2$, \textsc{KIVI} collapses to $20\%$, \textsc{TurboQuant} and $E_8$ achieve $80\%$, and $BW_{16}$ achieves $60\%$ (a 2-trial single-seed difference requiring larger evaluation).
 
 \subsection{Fused Triton GPU Kernel Performance}
 Table~\ref{tab:triton} reports Tesla T4 latency across $N=16{,}384$ vectors of dimension $128$ ($131{,}072$ $BW_{16}$ blocks). The Triton nearest-lattice kernel matches PyTorch identically ($\max|z_{\mathrm{ref}} - z_{\mathrm{tri}}| = 0.0$) at $\mathbf{157.9\times}$ speedup. The fused encode+pack kernel achieves $10.31\text{ dB}$ SNR with $100.0000\%$ idempotence ($\text{pack}(\text{unpack}(c)) = c$).
 
-\begin{table}[t]
+\begin{table}[htbp]
 \centering
 \caption{Tesla T4 kernel latency ($N=16{,}384 \times 128$D = $131{,}072$ blocks).}
 \label{tab:triton}
-\begin{tabular}{@{}lccc@{}}
+\begin{tabular}{lccc}
 \toprule
 Kernel & Total (ms) & $\mu$s / 128D vec & Speedup \\
 \midrule
