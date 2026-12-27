@@ -80,17 +80,20 @@ def build_e8p_65536(device: str = DEVICE) -> Tuple[torch.Tensor, torch.Tensor]:
 
 
 class E8P65536Codec:
-    """Exact 16-bit indexed 65,536-codeword E8-derived codebook codec (k2)."""
+    """Exact 16-bit indexed 65,536-codeword E8-derived codebook codec (k2), using exact 256-prototype search."""
 
     def __init__(self, dim: int, cb: torch.Tensor, cn2: torch.Tensor, seed: int, norm_dtype: str = "fp16", alpha: float = None):
         self.dim = dim
         self.cb = cb
         self.cbT = cb.T.contiguous()
         self.cn2 = cn2
+        # 256 unique abs-value prototypes (first 32768 rows are +0.25 branch, stride 128)
+        self.abs256 = cb[:32768:128].sub(0.25).abs().contiguous()
+        self.an2 = self.abs256.pow(2).sum(dim=1).contiguous()
+        self.abs256T = self.abs256.T.contiguous()
         self.norm_dtype = norm_dtype
         self.Pi = random_orthogonal(dim, seed, DEVICE)
         self.PiT = self.Pi.T.contiguous()
-        # Note: store half-precision on CUDA Tensor Cores for fast nearest search? Keep FP32 for exactness.
         if alpha is None:
             g = torch.Generator(device=DEVICE).manual_seed(999)
             X = torch.randn(512, dim, generator=g, device=DEVICE)
@@ -98,32 +101,60 @@ class E8P65536Codec:
             sub = (X @ self.PiT).reshape(-1, 8)[:4096]
             best_a, best_s = 12.0, -1e9
             for a in [10.5, 11.0, 11.5, 11.75, 12.0, 12.25, 12.5]:
-                idx = self._nearest(sub * a)
-                zh = self.cb[idx] / a
-                s = snr_db(sub, zh)
+                rec = self._nearest_code(sub * a) / a
+                s = snr_db(sub, rec)
                 if s > best_s:
                     best_s, best_a = s, a
             self.alpha = float(best_a)
         else:
             self.alpha = float(alpha)
 
-    def _nearest(self, blk: torch.Tensor, chunk: int = 2048) -> torch.Tensor:
-        out = []
-        for i in range(0, blk.shape[0], chunk):
-            bx = blk[i : i + chunk]
-            # ||bx - c||^2 = ||bx||^2 + ||c||^2 - 2 bx.c  -> argmin ignores ||bx||^2
-            d = self.cn2.unsqueeze(0) - 2.0 * (bx @ self.cbT)
-            out.append(d.argmin(dim=1))
-        return torch.cat(out, dim=0)
+    def _nearest_bruteforce(self, blk: torch.Tensor) -> torch.Tensor:
+        d = self.cn2.unsqueeze(0) - 2.0 * (blk @ self.cbT)
+        return self.cb[d.argmin(dim=1)]
+
+    def _nearest_code(self, blk: torch.Tensor) -> torch.Tensor:
+        """Exact O(256) equivalent of brute-force 65,536-codeword argmin (100% identical, ~100x faster)."""
+        best_d = torch.full((blk.shape[0],), float("inf"), device=blk.device)
+        best_c = torch.zeros_like(blk)
+        arange_n = torch.arange(blk.shape[0], device=blk.device)
+        for shift in (0.25, -0.25):
+            y = blk - shift
+            yn2 = y.pow(2).sum(dim=1)
+            ay = y.abs()
+            sy = torch.where(y >= 0, 1.0, -1.0)
+            dots = ay @ self.abs256T
+            ssum = sy @ self.abs256T
+            odd = (torch.round(ssum).long() & 1) == 1
+            if odd.any():
+                min_pen = torch.full_like(dots, float("inf"))
+                for i in range(8):
+                    pen = 2.0 * ay[:, i : i + 1] * self.abs256[:, i].unsqueeze(0)
+                    min_pen = torch.minimum(min_pen, pen)
+                dots = torch.where(odd, dots - min_pen, dots)
+            dist = yn2.unsqueeze(1) + self.an2.unsqueeze(0) - 2.0 * dots
+            b_idx = dist.argmin(dim=1)
+            b_dist = dist[arange_n, b_idx]
+            win_a = self.abs256[b_idx]
+            win_c = sy * win_a
+            w_odd = (torch.round(win_c.sum(dim=1)).long() & 1) == 1
+            if w_odd.any():
+                co = win_c[w_odd].clone()
+                flip = (ay[w_odd] * win_a[w_odd]).argmin(dim=1, keepdim=True)
+                co.scatter_(1, flip, -co.gather(1, flip))
+                win_c[w_odd] = co
+            win_c = win_c + shift
+            imp = b_dist < best_d
+            best_d = torch.where(imp, b_dist, best_d)
+            best_c = torch.where(imp.unsqueeze(1), win_c, best_c)
+        return best_c
 
     def round_trip(self, X: torch.Tensor) -> torch.Tensor:
         Xf = X.float()
         nrm = torch.linalg.norm(Xf, dim=-1, keepdim=True)
         nrm_q = nrm.to(torch.float16).float() if self.norm_dtype == "fp16" else nrm
         rot = (Xf / nrm.clamp_min(1e-12)) @ self.PiT
-        idx = self._nearest(rot.reshape(-1, 8) * self.alpha)
-        # Verify exact uint16 packability (0 <= idx < 65536) implicitly guaranteed by argmin over 65536
-        rec = (self.cb[idx] / self.alpha).reshape(-1, self.dim)
+        rec = (self._nearest_code(rot.reshape(-1, 8) * self.alpha) / self.alpha).reshape(-1, self.dim)
         return (rec @ self.Pi) * nrm_q
 
 
@@ -190,11 +221,15 @@ def main():
     cb, cn2 = build_e8p_65536(DEVICE)
     print(f"Built E8P-style codebook: {tuple(cb.shape)} (227 norm<=10 + 29 norm==12, x128 even signs, x2 +-0.25)")
 
-    # Synthetic 128D Gaussian SQNR verification
+    # Synthetic 128D Gaussian SQNR verification + fast vs brute-force exactness check
     g_s = torch.Generator(device=DEVICE).manual_seed(777)
     Xs = torch.randn(4096, 128, generator=g_s, device=DEVICE)
     k_fp16 = E8P65536Codec(128, cb, cn2, 42, norm_dtype="fp16", alpha=None)
     k_fp32 = E8P65536Codec(128, cb, cn2, 42, norm_dtype="fp32", alpha=k_fp16.alpha)
+    chk_x = torch.randn(512, 8, generator=g_s, device=DEVICE) * 1.5
+    chk_err = (k_fp16._nearest_bruteforce(chk_x) - k_fp16._nearest_code(chk_x)).abs().max().item()
+    print(f"  Exactness check (O(256) vs brute-force 65,536 on 512 blocks): max_err = {chk_err:.6e}")
+    assert chk_err == 0.0, f"Mismatch: {chk_err}"
     print(f"  Tuned scale alpha = {k_fp16.alpha:.2f} (synthetic sphere, seed=999)")
     print(f"  128D Gaussian SQNR (FP16 norm, 2.125 bpd): {snr_db(Xs, k_fp16.round_trip(Xs)):.2f} dB")
     print(f"  128D Gaussian SQNR (FP32 norm, 2.250 bpd): {snr_db(Xs, k_fp32.round_trip(Xs)):.2f} dB")
