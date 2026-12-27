@@ -9,6 +9,7 @@
 \usepackage{microtype}
 \usepackage{caption}
 \usepackage{pdflscape}
+\usepackage{afterpage}
 \hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
 \setlength{\parskip}{0.38em}
 \setlength{\parindent}{0pt}
@@ -118,6 +119,7 @@ All experiments ran on an \textbf{NVIDIA Tesla T4} (15\,GB VRAM, PyTorch \texttt
 \subsection{Multi-Model $\times$ 3-Seed \emph{Simulated} Evaluation ($k_3v_2$ vs.\ $k_2v_2$)}
 Table~\ref{tab:multi} reports mean $\pm$ std across seeds $\{42, 123, 999\}$ in \textbf{un-dithered Voronoi simulation} (without exact integer packing).
 
+\afterpage{%
 \begin{landscape}
 \begin{table}[p]
 \centering
@@ -147,6 +149,7 @@ Model ($d$, FP16 PPL) & Metric & \textsc{KIVI} (1 run) & \textsc{TurboQuant} & $
 }
 \end{table}
 \end{landscape}
+}
 
 \textbf{Key takeaways from simulated Table~\ref{tab:multi}:}
 \begin{itemize}
@@ -213,6 +216,7 @@ On $100{,}000$ random 16D blocks on Tesla T4, \texttt{pack\_bw16\_uint32} $\to$ 
 
 Table~\ref{tab:tenslice} presents our primary packed evaluation: a \textbf{10-slice locked-$\alpha$ paired $k_2v_2$ test} ($20{,}480$ tokens, real FP16 norms for every codec; \path{gpu_packed_10slice_paired.py}, commit \texttt{bddda00}). Earlier single-slice and 3-slice exploratory tables are moved to Appendix~\ref{app:legacy}.
 
+\afterpage{%
 \begin{landscape}
 \begin{table}[p]
 \centering
@@ -241,6 +245,7 @@ $BW_{16}$ alt ($19.03$, $10.40$) & 32.47 & 35.94 & \textbf{34.18} & 27.44 & 29.8
 }
 \end{table}
 \end{landscape}
+}
 
 \textbf{Paired per-slice differences (A $-$ B; negative = A lower PPL; ``$\pm$'' denotes population SD, $\mathrm{ddof}=0$; two-sided paired $t$ uses sample SD with $df=9$, critical $t_{0.05}\approx 2.26$):}
 \begin{itemize}
