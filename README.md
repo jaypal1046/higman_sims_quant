@@ -28,7 +28,7 @@ Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_mul
 - **vs `KIVI` (`+0.250 bpd` metadata):** `KIVI` achieves **higher K SNR in `6/6` rows and lower KL in `5/6` rows** (`BW16` is lower on `TinyLlama k2v2`: `0.1320` vs `0.1404`); `BW16` achieves lower PPL in all `6/6` rows.
 - **vs `TurboQuant`:** `BW16` wins K SNR, KL, and PPL in all `6/6` rows.
 - **vs `E8` (`arXiv:2610.15384`):** `BW16` wins K SNR (`+0.27` to `+0.55 dB`) and KL in all `6/6` rows, and is a **`3–3` split on PPL**.
-- **`Q bpd` by `head_dim`:** `2.125`/`2.625` on `Qwen2.5-1.5B` (`d=128`), `2.250`/`2.750` on `SmolLM2`/`TinyLlama` (`d=64`) due to `16/d` FP16 norm cost. All results reproduce from commit `b0d4279`.
+- **`Q bpd` by `head_dim`:** `2.125`/`2.625` on `Qwen2.5-1.5B` (`d=128`), `2.250`/`2.750` on `SmolLM2`/`TinyLlama` (`d=64`) due to `16/d` FP16 norm cost. Core scripts reproduce from commits `b0d4279`, `8197cfa`, and `bddda00`.
 - **`k3v2` vs `k2v2`:** `k3v2` is the practical operating point (`100%` NIAH); `k2v2` severely degrades PPL (`13.409 → 32.670` packed on Qwen2.5-1.5B).
 
 | Model (`head_dim`, FP16 PPL) | Metric | `KIVI` (1 run, +0.250 bpd) | `TurboQuant` | `E8` (`arXiv:2610.15384`) | **`BW16`** |
@@ -50,8 +50,25 @@ Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_mul
   - `k3v2`: FP16 `100%` | `KIVI` `80%` | `TurboQuant` `100%` | `E8` `100%` | `BW16` `100%`
   - `k2v2`: FP16 `100%` | `KIVI` `20%` | `TurboQuant` `80%` | `E8` `80%` | `BW16` `60%`
 
-### 2. Strictly Bit-Exact Packed `k2v2` (`1 slice, 1 seed`, Layer 0 FP16)
-Reduced-bias alternating-sign dither (`±eps` per block index, 0 extra bits) cuts 16D block mean bias `3.3×` (`0.001016 → 0.000312`, not zero).
+### 2. Strictly Bit-Exact Packed `k2v2` (`1 slice` & `10-slice locked-alpha`, Layer 0 FP16)
+Alternating the dither sign reduces block mean bias about `3.3×` (`0.001016 → 0.000312`) at unchanged SNR (`10.39 dB`), **but does not consistently improve perplexity across slices**.
+
+**10-slice locked-`alpha` paired test ([`gpu_packed_10slice_paired.py`](benchmarks/gpu_packed_10slice_paired.py), commit `bddda00`, `20,480` tokens, real FP16 norms):** resolves the Step 1 (`42.110/32.670`, `a=19.0273`) vs Check 5 (`33.723/33.244`, `a=18.0000`) mismatch and overturns the 3-slice packed `BW16` advantage:
+
+| Method (`alpha`, K Gauss SNR) | S1 | S9 (outlier) | Mean ± Std (10 slices) |
+|---|---:|---:|---:|
+| `FP16 Baseline` | 13.41 | 14.88 | 12.324 ± 3.049 |
+| `TurboQuant k2v2` (`9.37 dB`) | 33.93 | 32.65 | 29.541 ± 7.068 |
+| `E8 sim` (`11.00`, `10.51 dB`) | 28.51 | **27.14** | **23.716 ± 5.710** |
+| `E8 biased +eps` (`11.00`, `9.83 dB`) | **30.98** | **31.81** | **27.472 ± 6.953** |
+| `E8 alt ±eps` (`11.00`, `9.82 dB`) | 33.15 | 32.42 | 27.943 ± 6.876 |
+| `BW16 sim` (`19.03`, `10.94 dB`) | **27.33** | 44.50 | 25.243 ± 8.433 |
+| `BW16 biased +eps` (`18.00`, `10.41 dB`) | 32.10 | 45.83 | 29.794 ± 8.634 |
+| `BW16 alt ±eps` (`18.00`, `10.40 dB`) | 32.20 | 59.17 | 32.871 ± 10.436 |
+| `BW16 biased +eps` (`19.03`, `10.40 dB`) | 43.89 | 62.74 | 33.581 ± 12.809 |
+| `BW16 alt ±eps` (`19.03`, `10.40 dB`) | 32.47 | 59.66 | 31.166 ± 10.922 |
+
+*Key findings:* Packed `E8` biased beats both `TurboQuant` and packed `BW16` on mean PPL and variance across 10 slices. `BW16 sim` wins `7/10` slices against `E8 sim` individually yet loses the mean due to `S9=44.50`. Packing costs `+5.92` to `+7.63` PPL on `BW16` (`0/10` wins vs sim), and alternating dither loses to biased `BW16` `7/10` at `a=18.0` (splits `5/10` at `a=19.03` and on `E8`). Single-slice Step 1 table (also reproduced at `a=19.0273`):
 
 | Method | All / Q bpd | Bit-Exact Gaussian SNR | PPL (biased) | PPL (`±eps`) |
 |---|---:|---:|---:|---:|
@@ -60,7 +77,7 @@ Reduced-bias alternating-sign dither (`±eps` per block index, 0 extra bits) cut
 | `E8 k2v2` (`uint16`) | 2.621 / 2.125 | 9.81 dB | 59.091 | 34.012 |
 | `BW16 k2v2` (`uint32`) | 2.621 / 2.125 | **10.40 dB** | 42.110 | 32.670 |
 
-*Note: `32.670`, `33.662`, and `34.012` come from a single slice/seed and sit inside `TurboQuant`'s `±3.123` seed spread; multi-seed packed runs are needed to establish a winner. The Triton fused pack kernel with 8-step `0.88×` pullback achieves `10.31 dB` SNR (`100.0000%` idempotence).*
+*Note: The Triton fused pack kernel with 8-step `0.88×` pullback achieves `10.31 dB` SNR (`100.0000%` idempotence).*
 
 ---
 
@@ -82,7 +99,7 @@ $$BW_{16} = \left\{ y \in \mathbb{Z}^{16} : (y \bmod 2) \in RM(1, 4),\;\; \sum_{
 - **Asymmetric query scoring (biggest obstacle):** Unlike `E8` (`arXiv:2610.15384`, `2^16 = 65,536`-entry LUT), `BW16` has `2^32` codewords — a flat table is infeasible. A practical kernel must either factor scoring over `RM(1,4)` cosets / sub-blocks or pay the `0.020 µs/vec` fused Triton decode cost.
 - **Encode latency:** Triton fused `BW16-2b` encode (`0.352 µs/vec`) is `~12.6×` slower than PyTorch `TurboQuant-2b` (`0.028 µs/vec`).
 - **SNR gap vs `E8`:** Observed `+0.27` to `+0.55 dB` exceeds asymptotic granular gain (`+0.208 dB`); overload/clipping ablation is needed to explain the rest.
-- **Voronoi boundary loss:** Strict tie-free `BW16 / 4·BW16` drops ~`0.53 dB` vs un-dithered simulation (`10.93 → 10.40 dB`).
+- **Voronoi boundary loss & S9 spikes:** Strict tie-free `BW16 / 4·BW16` drops ~`0.53 dB` vs un-dithered simulation (`10.93 → 10.40 dB`, `16.18%` ties; `E8`: `15.09%`), and suffers severe S9 tail spikes (`44.50` sim, up to `62.74` packed vs `27.14–32.42` for `E8`), likely related to `BW16`'s higher 2-bit overload rate (`32.26%` vs `23.69%`).
 
 ---
 
@@ -100,7 +117,8 @@ benchmarks/
 ├── gpu_step1_uint32_vram_proof.py          # Bit-exact uint32 packer + exact 6.11x KV-cache proof
 ├── gpu_step2_multimodel_niah.py            # 3-model x 3-seed + KIVI + Needle-in-a-Haystack
 ├── gpu_step3_triton_bw16.py                # Fused Triton GPU kernel (~158x vs eager ref)
-└── gpu_packed_vs_sim_multislice.py         # G/tie/bias diagnostics + 3-slice packed vs sim
+├── gpu_packed_vs_sim_multislice.py         # G/tie/bias diagnostics + 3-slice packed vs sim
+└── gpu_packed_10slice_paired.py            # 10-slice locked-alpha paired test (FP16 norms)
 ```
 
 *(Earlier Higman-Sims / single-shell E8 `V11` prototypes, drafts, and scratch logs remain recoverable in git history, e.g., `git show 1588d33:src/higman_sims_quant_v11.py`.)*

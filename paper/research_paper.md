@@ -10,12 +10,12 @@
 
 We design, pack, and benchmark an exact **16-dimensional Barnes–Wall ($BW_{16}$) lattice codec** for low-bit online key-value (KV) cache compression, comparing it honestly against **KIVI**, **TurboQuant** (ICLR 2026), and 8D **$E_8$** (`arXiv:2610.15384`). Because $16$ divides standard transformer head dimensions ($d \in \{64, 128, 256\}$) evenly, $BW_{16}$ requires zero padding. We contribute:
 
-1. An **exact 32-coset $\mathrm{RM}(1,4)$ nearest-lattice-point decoder** matching theory ($G = 0.06833$ vs. $0.06830$).
+1. An **exact 32-coset $\mathrm{RM}(1,4)$ nearest-lattice-point decoder** matching theory ($G = 0.06840$ vs. $0.06830$).
 2. A **bijective 32-bit `uint32` codec** for $BW_{16}/4BW_{16}$ ($2.000$ bpd payload + FP16 vector norm), verified bit-exact ($\max |y_{\text{unpacked}} - y_{\text{true}}| = 0.0$) on $100{,}000$ random 16D blocks, yielding **$6.11\times$** exact KV-cache memory reduction at $65{,}536$ tokens on Qwen2.5-1.5B with Layer 0 in FP16 ($1{,}792.00 \to 293.50\text{ MiB}$, $2.621\text{ bpd}$).
-3. A **reduced-bias alternating-sign dither** cuts 16D block mean bias $3.3\times$ ($0.001016 \to 0.000312$) and lowering single-slice packed $k_2v_2$ perplexity from $42.110 \to 32.670$ ($BW_{16}$) and $59.091 \to 34.012$ ($E_8$).
+3. A **reduced-bias alternating-sign dither**: alternating the dither sign reduces block mean bias about $3.3\times$ ($0.001016 \to 0.000312$) at unchanged SNR ($10.39\text{ dB}$), but does not consistently improve perplexity across slices.
 4. **Fused Triton GPU kernels** achieving $\sim 158\times$ speedup over our eager PyTorch reference for $Q_{BW_{16}}$ ($157.9\times$ and $159.2\times$ across two runs; $0.016\,\mu\text{s/vec}$) and $0.019$--$0.020\,\mu\text{s/vec}$ fused unpack+decode on Tesla T4; end-to-end encode ($0.352\,\mu\text{s/vec}$) remains **$\sim 12.6\times$ slower** than PyTorch TurboQuant-2b ($0.028\,\mu\text{s/vec}$).
 
-Across three LLM families ($3$ seeds, `Salesforce/wikitext`, Layer 0 FP16): **$k_3v_2$** is the practically usable operating point ($100\%$ NIAH across all rotated methods vs. $80\%$ KIVI; PPL $14.529$–$16.947$), while **$k_2v_2$** degrades perplexity severely ($13.409 \to 32.670$ packed on Qwen2.5-1.5B; $60\%$ NIAH for $BW_{16}$ vs. $80\%$ for TurboQuant/$E_8$ over only $10$ single-seed trials, too few to rank methods). **KIVI achieves higher K SNR ($6/6$) and lower KL ($5/6$; $BW_{16}$ is lower on TinyLlama $k_2v_2$)** with $+0.250$ bpd extra metadata, while $BW_{16}$ achieves lower PPL ($6/6$). $BW_{16}$ beats TurboQuant on SNR, KL, and PPL ($6/6$), and **$BW_{16}$ vs. $E_8$ is a $3$–$3$ split on PPL** despite consistent $+0.27$ to $+0.55\text{ dB}$ K SNR and lower KL ($6/6$). On strictly bit-exact packed $k_2v_2$ ($1$ slice, $1$ seed), $BW_{16}$ ($32.670$), TurboQuant ($33.662$), and $E_8$ ($34.012$) fall inside TurboQuant's seed spread ($\pm 3.123$), so no winner is claimed. Reproducible at commit `b0d4279`.
+Across three LLM families ($3$ seeds, `Salesforce/wikitext`, Layer 0 FP16): **$k_3v_2$** is the practically usable operating point ($100\%$ NIAH across all rotated methods vs. $80\%$ KIVI; PPL $14.529$–$16.947$), while **$k_2v_2$** degrades perplexity severely ($13.409 \to 32.670$ single-slice packed on Qwen2.5-1.5B; $60\%$ NIAH for $BW_{16}$ vs. $80\%$ for TurboQuant/$E_8$ over only $10$ single-seed trials, too few to rank methods). **KIVI achieves higher K SNR ($6/6$) and lower KL ($5/6$; $BW_{16}$ is lower on TinyLlama $k_2v_2$)** with $+0.250$ bpd extra metadata, while $BW_{16}$ achieves lower PPL ($6/6$). $BW_{16}$ beats TurboQuant on SNR, KL, and PPL ($6/6$), and **$BW_{16}$ vs. $E_8$ is a $3$–$3$ split on PPL** despite consistent $+0.27$ to $+0.55\text{ dB}$ K SNR and lower KL ($6/6$). Crucially, in a **10-slice locked-$\alpha$ paired *packed* $k_2v_2$ test** ($20{,}480$ tokens, real FP16 norms), the 3-slice packed $BW_{16}$ advantage **does not hold**: packed $E_8$ ($27.472 \pm 6.953$ biased; $27.943 \pm 6.876$ alt) achieves lower mean PPL and variance than both TurboQuant ($29.541 \pm 7.068$) and packed $BW_{16}$ ($29.794$–$33.581$), driven by severe $BW_{16}$ tail spikes on Slice 9 (up to $62.74$ vs. $32.42$ for $E_8$ and $14.88$ FP16). Reproducible from commits `b0d4279`, `8197cfa`, and `bddda00`.
 
 ---
 
@@ -43,7 +43,7 @@ Unpacking reconstructs $\mathbf{y}_{\text{rep}} = \mathbf{c} + 2\mathbf{b} + 4(\
 ### 2.3 Reduced-Bias Alternating-Sign Dither
 Even scaling ($m=4$) creates exact Voronoi-face ties on $\approx 15$–$16\%$ of boundary blocks ($15.09\%$ $E_8$, $16.18\%$ $BW_{16}$). A constant positive dither preserves exactness but biases every block along $-\boldsymbol{\epsilon}$. Alternating the sign by block index:
 $$\boldsymbol{\epsilon}_n = (-1)^n \cdot 10^{-3}\big(\sqrt{2}, \sqrt{3}, \sqrt{5}, \dots, \sqrt{53}\big)$$
-requires **0 extra bits**, keeps round-trip error exactly `0.0`, and cuts 16D block mean bias $3.3\times$ ($0.001016 \to 0.000312$; not strictly zero on finite samples).
+requires **0 extra bits** and keeps round-trip error exactly `0.0`. Alternating the dither sign reduces block mean bias about $3.3\times$ ($0.001016 \to 0.000312$) at unchanged SNR ($10.39\text{ dB}$), but does not consistently improve perplexity across slices (see Section 3.2c).
 
 ---
 
@@ -119,7 +119,32 @@ Note: Quantized-layer **Q bpd** is `2.125`/`2.625` on `Qwen2.5-1.5B` (`d=128`) a
 | `BW16 k2v2` packed biased (`+eps`) | 33.723 | **33.692** | **33.762** | **33.725 ± 0.029** |
 | `BW16 k2v2` packed alt (`±eps`) | **33.244** | 35.431 | 34.370 | 34.348 ± 0.893 |
 
-**Key takeaway:** While un-dithered `E8` (`28.49`) and `BW16` (`28.88`) tie across 3 slices, **strict bit-exact packing hurts `E8` by `+12.59` PPL (`σ=7.64`) vs only `+5.47` PPL (`σ=0.89`) for `BW16`**. Packed `BW16` beats `TurboQuant` on `3/3` slices (`33.73–34.35` vs `37.68`) and beats packed `E8` (`41.08–48.14`).
+**3-slice note:** The 3-slice packed `BW16` advantage above did **not** hold up on 10 slices with locked $\alpha$ and FP16 norms (Section 3.2c). It also exposed an apparent Slice 1 discrepancy for `BW16` between Step 1 (`42.110` biased / `32.670` alt) and Check 5 (`33.723` biased / `33.244` alt), caused by $\alpha$/Wiener drift (`sub[:1024]`: `a=19.0273, w≈1.02` + FP16 norms vs. `sub[:2048]`: `a=18.0000, w≈0.989` for biased K/V + FP32 norms).
+
+### 3.2c 10-Slice Locked-$\alpha$ Paired Test (`gpu_packed_10slice_paired.py`, commit `bddda00`)
+All codecs use real FP16 norms and the exact same 10 non-overlapping 2048-token `Salesforce/wikitext` slices (`20,480` tokens). Locking $\alpha$ reproduces Slice 1 cleanly: `a=19.0273` gives `43.89` biased / `32.47` alt (matching Step 1's `42.110` / `32.670`), while `a=18.0000` gives `32.10` biased / `32.20` alt (matching Check 5's `33.723` / `33.244`).
+
+| Method ($\alpha$, K Gauss SNR) | S1 | S9 (outlier) | Mean ± Std (10 slices) | Min | Max |
+|---|---:|---:|---:|---:|---:|
+| FP16 Baseline | 13.41 | 14.88 | 12.324 ± 3.049 | 7.28 | 16.40 |
+| `TurboQuant k2v2` (`9.37 dB`) | 33.93 | 32.65 | 29.541 ± 7.068 | 17.48 | 39.29 |
+| `E8 sim` (`11.00`, `10.51 dB`) | 28.51 | **27.14** | **23.716 ± 5.710** | 14.79 | 31.57 |
+| `E8 biased +eps` (`11.00`, `9.83 dB`) | **30.98** | **31.81** | **27.472 ± 6.953** | 16.92 | 39.01 |
+| `E8 alt ±eps` (`11.00`, `9.82 dB`) | 33.15 | 32.42 | 27.943 ± 6.876 | 17.24 | 38.98 |
+| `BW16 sim` (`19.03`, `10.94 dB`) | **27.33** | 44.50 | 25.243 ± 8.433 | 14.42 | 44.50 |
+| `BW16 biased +eps` (`18.00`, `10.41 dB`) | 32.10 | 45.83 | 29.794 ± 8.634 | 16.85 | 45.83 |
+| `BW16 alt ±eps` (`18.00`, `10.40 dB`) | 32.20 | 59.17 | 32.871 ± 10.436 | 18.33 | 59.17 |
+| `BW16 biased +eps` (`19.03`, `10.40 dB`) | 43.89 | 62.74 | 33.581 ± 12.809 | 16.21 | 62.74 |
+| `BW16 alt ±eps` (`19.03`, `10.40 dB`) | 32.47 | 59.66 | 31.166 ± 10.922 | 16.93 | 59.66 |
+
+**Paired per-slice differences (A − B; negative = A lower PPL):**
+- `BW16 alt (18.0)` − `TQ k2v2`: `+3.331 ± 8.712` (A wins `5/10`); `(19.03)`: `+1.625 ± 9.132` (`6/10`).
+- `BW16 alt (18.0)` − `E8 alt`: `+4.929 ± 8.375` (`4/10`); `(19.03)`: `+3.223 ± 8.545` (`3/10`).
+- `BW16 biased (18.0)` − `E8 biased`: `+2.322 ± 4.482` (`4/10`).
+- `BW16 biased` − `BW16 alt`: `-3.077 ± 5.268` (biased wins `7/10`) at `18.0`; `+2.415 ± 5.554` (`5/10`) at `19.03`.
+- `E8 alt` − `E8 biased`: `+0.471 ± 0.753` (`5/10`).
+- `BW16 sim` − `E8 sim`: `+1.527 ± 5.368` (`BW16` wins `7/10` slices, loses mean due to S9 `44.50`).
+- `BW16 alt` − `BW16 sim`: `+7.629 ± 4.083` (`0/10`) at `18.0`; `+5.923 ± 3.581` (`0/10`) at `19.03`.
 
 ### 3.3 Fused Triton GPU Kernels (`gpu_step3_triton_bw16.py`, `N=16,384 × 128D`)
 
@@ -137,7 +162,7 @@ Note: Quantized-layer **Q bpd** is `2.125`/`2.625` on `Qwen2.5-1.5B` (`d=128`) a
 ## 4. Open Obstacles & Limitations
 
 1. **Asymmetric query scoring without a $2^{32}$ LUT (biggest obstacle):** `E8` (`arXiv:2610.15384`) precomputes query dot products with all $65{,}536$ codewords to avoid dequantization. A flat $2^{32}$ table for $BW_{16}$ is infeasible; a practical attention kernel must either factor scoring across the $32$ $\mathrm{RM}(1,4)$ cosets / two 8D sub-blocks or pay the `0.020 µs/vec` fused Triton decode cost.
-2. **`k2v2` quality loss:** On `Qwen2.5-1.5B`, `k2v2` degrades PPL from `13.409 → 32.670` (packed). `k3v2` is far more usable.
+2. **`k2v2` quality loss & S9 tail spikes:** On `Qwen2.5-1.5B`, `k2v2` degrades PPL severely (`k3v2` is far more usable). In the 10-slice test, `BW16` spikes sharply on S9 (`44.50` sim, up to `62.74` packed vs `27.14–32.42` for `E8`). An unverified plausible hypothesis is `BW16`'s higher 2-bit overload rate (`32.26%` vs `23.69%` for `E8`) triggering more aggressive pullback/zeroing fallbacks.
 3. **Why `+0.27` to `+0.55 dB` over $E_8$?** High-rate granular gain is only `+0.208 dB`; low-rate shaping gain and overload/pullback distortion likely explain the rest, requiring an explicit ablation.
 4. **Encode latency & speedup framing:** `157.9×` is vs. our eager PyTorch reference; end-to-end encode (`0.352 µs/vec`) remains `~12.6×` slower than PyTorch TurboQuant-2b (`0.028 µs/vec`).
 5. **Statistical power & novelty:** Multi-seed packed runs, larger NIAH suites, longer contexts (32K–128K), and larger models (7B–70B) remain open. Absence of arXiv hits alone does not establish novelty.
