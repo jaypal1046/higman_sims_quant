@@ -4,6 +4,14 @@ This file records internal benchmark labels, measurement corrections, and debugg
 
 ---
 
+## `E8` Baseline Labeling Correction (`arXiv:2610.15384`)
+- Earlier drafts referred to our `E8/4E8` (`k2`) and `E8/8E8` (`k3`) Voronoi baselines as `E8 (arXiv:2610.15384)`.
+- Nedelkoski et al. (`arXiv:2610.15384`) use a fixed 65,536-codeword norm-ordered `E8`-derived codebook (all points up to norm 10 + part of norm-12 shell, two `±0.25` shifted branches), `k2v2` only, reporting `10.47 dB` SQNR on 128D Gaussian vectors (vs. `9.82 dB` for our packed `E8/4E8` and `10.40 dB` for our packed `BW16/4BW16`).
+- All current documents now label ours explicitly as **our `E8/4E8` and `E8/8E8` Voronoi baselines**, and add paired `log-PPL` `t`-tests and 10,000-resample bootstrap CIs (where `BW16 k2v2` vs. `E8/4E8` becomes significantly worse: `log-PPL +0.0960`, `t=+2.24`, `p=0.0302`, boot95 `[+0.0249, +0.1892]`).
+- Also retired stale `paper/research_paper.md` (replaced with a pointer to `paper/main.tex`).
+
+---
+
 ## `d=64` Alpha Grid-Clipping Fix (`gpu_step4_k3_packer_and_multiseed.py`)
 - **Initial run (`14b8697`):** Reused the `d=128` $\alpha$-tuning grids for `TinyLlama-1.1B` (`d=64`) and `SmolLM2-1.7B` (`d=64`), causing both lattices to clip at the lower bound ($\alpha = 19.0/9.0$ for `E8`, $32.0/16.0$ for `BW16`) and artificially degrading `E8` vs. `TurboQuant` (`5/24` and `3/24` wins).
 - **Fix (`4b0ad4a`, applied after seeing those bad results):** Scaled the tuning grid by $\sqrt{d/128}$ and added edge-hit warnings. Re-running `--only-d64` on T4 CUDA produced strictly interior optima (`E8`: $14.1421/7.7782$, `BW16`: $24.0416/13.0815$), recovering clean `E8 > TQ` wins (`24/24` on both models) while `BW16` still beat `E8` (`23/24` `TinyLlama`, `24/24` `SmolLM2`) and `TQ` (`24/24` on both).
