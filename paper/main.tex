@@ -45,7 +45,7 @@ This work evaluates whether an exact, packable \textbf{16-dimensional Barnes--Wa
   \item \textbf{Bit-exact 32-bit \texttt{uint32} codec:} A group-theoretic bijection between $BW_{16}/4BW_{16}$ and 32-bit integers ($5+15+11+1=32$ bits, plus one FP16 norm per vector), verified with $0.0$ max error on $100{,}000$ blocks and yielding $6.11\times$ exact KV-cache memory reduction at 64K tokens ($1{,}792.00 \to 293.50\text{ MiB}$, Layer~0 FP16).
   \item \textbf{Alternating-sign dither analysis:} Alternating the dither sign reduces block mean bias about $3.3\times$ ($0.001016 \to 0.000312$) at unchanged SNR ($10.39\text{ dB}$), but does not consistently improve perplexity across slices.
   \item \textbf{Fused Triton GPU kernels:} Register-resident kernels eliminate intermediate $(N,32,16)$ HBM tensors, achieving $\sim 158\times$ speedup over our eager PyTorch reference for $Q_{BW_{16}}$ ($157.9\times$ and $159.2\times$; $0.016\,\mu\text{s/vec}$) and $0.019$--$0.020\,\mu\text{s/vec}$ unpack+decode on a Tesla T4.
-  \item \textbf{Honest packed evaluation (negative result):} Across 10 non-overlapping WikiText-2 slices ($20{,}480$ tokens) with locked $\alpha$ and real FP16 norms, $BW_{16}$'s simulated SNR advantage does not yield lower packed perplexity than $E_8$, exposing sensitivity to $\alpha$, steep packing cost, and severe tail spikes on slice~9 (present even in simulation).
+  \item \textbf{Honest packed evaluation (negative result):} Across 10 non-overlapping WikiText-2 slices ($20{,}480$ tokens) with locked $\alpha$ and real FP16 norms, $BW_{16}$'s simulated SNR advantage does not yield lower packed perplexity than $E_8$, exposing sensitivity to $\alpha$, a large simulated-to-packed gap, and severe tail spikes on slice~9 (present even in simulation).
 \end{enumerate}
 
 \section{Method}
@@ -146,7 +146,7 @@ Model ($d$, FP16 PPL) & Metric & \textsc{KIVI} (1 run) & \textsc{TurboQuant} & $
 \textbf{Key takeaways from simulated Table~\ref{tab:multi}:}
 \begin{itemize}
   \item \textbf{vs.\ \textsc{KIVI}:} \textsc{KIVI} achieves higher K SNR in $6/6$ simulated rows and lower attention KL in $5/6$ rows ($BW_{16}$ is lower on \textsc{TinyLlama} $k_2v_2$: $0.1320$ vs.\ $0.1404$), using $+0.250$ bpd extra metadata. $BW_{16}$ achieves lower simulated PPL than \textsc{KIVI} in $6/6$ rows.
-  \item \textbf{vs.\ \textsc{TurboQuant} (simulated):} $BW_{16}$ outperforms \textsc{TurboQuant} on K SNR ($+1.46$ to $+1.68\text{ dB}$), attention KL, and \emph{simulated} PPL in $6/6$ rows. (As shown in Section~\ref{sec:packed}, this simulated PPL advantage does not hold once packed into \texttt{uint32} across 10 slices.)
+  \item \textbf{vs.\ \textsc{TurboQuant} (simulated):} $BW_{16}$ outperforms \textsc{TurboQuant} on K SNR ($+1.46$ to $+1.68\text{ dB}$), attention KL, and \emph{simulated} PPL in $6/6$ rows. (As shown in Section~\ref{sec:packed}, this simulated PPL advantage does not hold in the packed pipeline across 10 slices.)
   \item \textbf{vs.\ $E_8$ (simulated):} $BW_{16}$ improves K SNR ($+0.27$ to $+0.55\text{ dB}$) and attention KL in $6/6$ simulated rows. On simulated PPL, it is a \textbf{$3$--$3$ split}: $BW_{16}$ is lower on \textsc{SmolLM2} $k_2v_2$/$k_3v_2$ and \textsc{TinyLlama} $k_2v_2$, while $E_8$ is marginally lower on \textsc{Qwen2.5} $k_2v_2$/$k_3v_2$ and \textsc{TinyLlama} $k_3v_2$ (within std).
   \item \textbf{$k_3v_2$ vs.\ $k_2v_2$ usability:} At $k_3v_2$, $BW_{16}$ PPL spans \textbf{$11.966$--$16.947$} ($+1.16$ to $+3.54$ vs.\ FP16), and all three rotated methods reach $100\%$ Needle-in-a-Haystack retrieval (vs.\ $80\%$ \textsc{KIVI}) on \textsc{Qwen2.5-1.5B} ($\sim$2K tokens, 10 trials, 1 seed). At $k_2v_2$, simulated $BW_{16}$ perplexity degrades severely ($+4.64$ to $+13.61$ vs.\ FP16; compare $E_8$: $+5.22$ to $+13.56$, \textsc{KIVI}: $+5.91$ to $+18.12$, \textsc{TurboQuant}: $+12.29$ to $+23.87$) and NIAH drops to $20\%$ (\textsc{KIVI}), $80\%$ (\textsc{TurboQuant}, $E_8$), and $60\%$ ($BW_{16}$). Because 10 single-seed trials give $\pm 10\%$ granularity, this is too few to rank methods.
 \end{itemize}
@@ -158,7 +158,7 @@ Table~\ref{tab:gauss} isolates pure lattice geometry on synthetic unit-Gaussian 
 \centering
 \caption{Synthetic Gaussian rate-distortion and Voronoi overload rate ($d=128, N=8{,}192$, un-dithered simulation).}
 \label{tab:gauss}
-\begin{tabular}{lcc}
+\begin{tabular}{lcccc}
 \toprule
 Method & Exact bpd & SNR (dB) & Cosine & Overload \\
 \midrule
@@ -210,7 +210,7 @@ Table~\ref{tab:tenslice} presents our primary packed evaluation: a \textbf{10-sl
 
 \begin{table}[htbp]
 \centering
-\caption{Primary packed result: locked-$\alpha$ 10-slice paired $k_2v_2$ evaluation (\textsc{Qwen2.5-1.5B}, $20{,}480$ tokens, real FP16 norms, Layer~0 FP16; \texttt{gpu\_packed\_10slice\_paired.py}, commit \texttt{bddda00}).}
+\caption{Primary packed result: locked-$\alpha$ 10-slice paired $k_2v_2$ evaluation (\textsc{Qwen2.5-1.5B}, $20{,}480$ tokens, real FP16 norms, Layer~0 FP16; \texttt{gpu\_packed\_10slice\_paired.py}, commit \texttt{bddda00}). Best values among the two simulated rows and among the six packed rows are bolded separately.}
 \label{tab:tenslice}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lcccccccccc|cc}
@@ -220,11 +220,11 @@ Method ($\alpha$, K SNR) & S1 & S2 & S3 & S4 & S5 & S6 & S7 & S8 & S9 & S10 & Me
 FP16 Baseline & 13.41 & 16.36 & 16.40 & 11.29 & 13.42 & 7.28 & 7.77 & 10.36 & 14.88 & 12.06 & $12.324\pm3.049$ & 12.039 \\
 \textsc{TQ} $k_2v_2$ ($9.37$) & 33.93 & 39.29 & 38.50 & 27.22 & 34.75 & 20.54 & 17.48 & 24.07 & 32.65 & 26.97 & $29.541\pm7.068$ & 29.194 \\
 \midrule
-$E_8$ sim ($11.0$, $10.51$) & 28.51 & 31.57 & 30.13 & 20.87 & 26.82 & 15.24 & \textbf{14.79} & 19.45 & \textbf{27.14} & 22.64 & $\mathbf{23.716\pm5.710}$ & 23.336 \\
+$E_8$ sim ($11.0$, $10.51$) & 28.51 & 31.57 & \textbf{30.13} & 20.87 & 26.82 & 15.24 & \textbf{14.79} & 19.45 & \textbf{27.14} & 22.64 & $\mathbf{23.716\pm5.710}$ & 23.336 \\
 $E_8$ biased ($11.0$, $9.83$) & \textbf{30.98} & 35.35 & 39.01 & \textbf{24.64} & 29.93 & 17.40 & 16.92 & 22.03 & \textbf{31.81} & 26.64 & $\mathbf{27.472\pm6.953}$ & \textbf{26.989} \\
 $E_8$ alt ($11.0$, $9.82$) & 33.15 & 35.22 & 38.98 & 25.89 & \textbf{29.74} & 18.41 & 17.24 & 21.96 & 32.42 & 26.40 & $27.943\pm6.876$ & 27.443 \\
 \midrule
-$BW_{16}$ sim ($19.03$, $10.94$) & \textbf{27.33} & \textbf{30.76} & \textbf{31.63} & \textbf{20.30} & \textbf{25.68} & \textbf{14.42} & 16.58 & \textbf{18.99} & 44.50 & \textbf{22.23} & $25.243\pm8.433$ & \textbf{23.102} \\
+$BW_{16}$ sim ($19.03$, $10.94$) & \textbf{27.33} & \textbf{30.76} & 31.63 & \textbf{20.30} & \textbf{25.68} & \textbf{14.42} & 16.58 & \textbf{18.99} & 44.50 & \textbf{22.23} & $25.243\pm8.433$ & \textbf{23.102} \\
 $BW_{16}$ biased ($18.0$, $10.41$) & 32.10 & 33.79 & 38.33 & 27.36 & 30.11 & 16.90 & \textbf{16.85} & 23.32 & 45.83 & 33.35 & $29.794\pm8.634$ & 28.012 \\
 $BW_{16}$ alt ($18.0$, $10.40$) & 32.20 & 33.89 & 36.13 & 27.12 & 36.39 & 18.33 & 22.01 & 33.72 & 59.17 & 29.76 & $32.871\pm10.436$ & 29.950 \\
 $BW_{16}$ biased ($19.03$, $10.40$) & 43.89 & \textbf{32.51} & 38.53 & 25.59 & 36.66 & \textbf{16.21} & 35.97 & \textbf{20.70} & 62.74 & \textbf{23.00} & $33.581\pm12.809$ & 30.340 \\
@@ -273,7 +273,7 @@ $BW_{16}$-2b end-to-end (Triton + rot) & 5.770 & 0.352 & -- \\
   \item \textbf{Why does S9 spike even in simulation?} On slice~9, $BW_{16}$ spikes to $44.50$ \emph{even in un-dithered simulation} (vs.\ $27.14$ for $E_8$), rising to $45.83$--$62.74$ when packed. Because the spike appears prior to dithered packing, packing alone cannot explain it. The highest-priority next experiment is logging per-layer overload, pullback-step, and zero-fallback counts on S9 for both $BW_{16}$ sim and $E_8$ sim (given $BW_{16}$'s higher 2-bit overload rate of $32.26\%$ vs.\ $23.69\%$).
   \item \textbf{Why does simulated SNR exceed $E_8$ by $+0.27$ to $+0.55\text{ dB}$?} The asymptotic high-rate granular gain of $BW_{16}$ over $E_8$ is only $+0.208\text{ dB}$. The larger gap at $r=2,3$ likely reflects 16D vs.\ 8D spherical shaping gain and differences in overload/pullback distortion; a dedicated clipping ablation is needed.
   \item \textbf{Simulated-to-packed SNR loss:} Tie-free $BW_{16}/4BW_{16}$ drops $0.53\text{ dB}$ vs.\ un-dithered simulation ($10.93 \to 10.40\text{ dB}$, $16.18\%$ ties), while $E_8$ drops $0.73\text{ dB}$ ($10.54 \to 9.81\text{ dB}$, $15.09\%$ ties). Attributing either loss wholly to boundary ties is unproven because simulation and packed runs also differ in pullback schedule ($0.88\times$/$12$ vs.\ $0.92\times$/$14$ steps). Spherical-shell indexing over the $2^{32}$ smallest-norm points may reduce boundary loss.
-  \item \textbf{Encode latency:} Even fused in Triton, $BW_{16}$-2b encode ($0.352\,\mu\text{s/vec}$) is $\sim 12.6\times$ slower than PyTorch \textsc{TurboQuant}-2b ($0.028\,\mu\text{s/vec}$) due to the Triton kernel's $8$-step ($0.88\times$) radial pullback loop (distinct from the $12$-step simulation and $14$-step packed Python schedules).
+  \item \textbf{Encode latency:} Even fused in Triton, $BW_{16}$-2b encode ($0.352\,\mu\text{s/vec}$) is $\sim 12.6\times$ slower than PyTorch \textsc{TurboQuant}-2b ($0.028\,\mu\text{s/vec}$), likely due in part to the Triton kernel's $8$-step ($0.88\times$) radial pullback loop (distinct from the $12$-step simulation and $14$-step packed Python schedules).
   \item \textbf{Statistical power \& novelty:} Our NIAH suite uses only $10$ single-seed trials ($60\%$ $BW_{16}$ vs.\ $80\%$ $E_8$/\textsc{TurboQuant} at $k_2v_2$; $100\%$ for all three at $k_3v_2$). Multi-seed packed $k_3v_2$ runs, longer contexts ($32$K--$128$K), and larger models (7B--70B) remain open. Absence of arXiv hits alone does not establish novelty.
 \end{itemize}
 
