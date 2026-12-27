@@ -1,8 +1,8 @@
-# BW16 Lattice KV-Cache Quantization (Research Prototype & Tradeoff Study)
+# BW16 Lattice KV-Cache Quantization (Research Prototype & Benchmark Study)
 
-An exact, bit-packable **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattice codec for low-bit online LLM KV-cache compression, benchmarked honestly against `KIVI`, `TurboQuant` (ICLR 2026), and 8D `E8` (`arXiv:2610.15384`) on an **NVIDIA Tesla T4 (15 GB VRAM, PyTorch 2.14.1+cu130, Triton 3.8.0)** using real **`Salesforce/wikitext` (`wikitext-2-raw-v1`, test split)**.
+Exact, bit-packable **16-dimensional Barnes–Wall ($BW_{16}$)** Voronoi lattice codecs for low-bit online LLM KV-cache compression (`k2v2` and `k3v2`), benchmarked honestly against `KIVI`, `TurboQuant` (ICLR 2026), and 8D `E8` (`arXiv:2610.15384`) on an **NVIDIA Tesla T4 (15 GB VRAM, PyTorch 2.14.1+cu130, Triton 3.8.0)** using the full **`Salesforce/wikitext` (`wikitext-2-raw-v1`, test split)**.
 
-> **Headline verdict:** Packed $E_8$ had lower mean perplexity than every packed $BW_{16}$ configuration, though these paired differences were not clearly distinguishable from zero over 10 slices ($t \approx 1.13$–$1.77$, $df=9$). $BW_{16}$ showed no packed advantage.
+> **Headline verdict:** **$BW_{16}$ did not help at 2-bit keys, but usually helped at 3-bit keys.** At `k2v2`, packed $BW_{16}$ suffers tail spikes (up to `136.46` PPL) and trails $E_8$ in mean (`N=48`: `33.120` vs `28.300`, `t=+1.92`, `p=0.0607`, `24/48` wins). At packed `k3v2`, $BW_{16}$ beats both $E_8$ and `TurboQuant` in **4 of 5 runs** reported separately (`p ≤ 0.0014`), with no clear difference on the fifth (`Qwen2.5-1.5B` seed `999`). Limited to WikiText-2, 1.1B–1.7B models, 512-token chunks, and no fused attention scorer.
 
 ---
 
@@ -10,107 +10,83 @@ An exact, bit-packable **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattic
 
 | Metric | Result |
 |---|---|
-| **Bit-exact `uint32` bijection** (`100,000` random 16D blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
-| **Exact KV-cache size** (`Qwen2.5-1.5B`, `65,536` tokens, Layer 0 FP16) | `1,792.00 MiB` → **`293.50 MiB`** (**`6.11×`**, `1,498.50 MiB` saved, `2.621 bpd`) |
-| **Single quantized layer** (`2.125 bpd` vs `16.0 bpd` FP16) | `1,024.0 KB` → **`136.0 KB`** (**`7.53×`**) |
-| **Triton fused `q_bw16` vs our eager PyTorch ref** | **`~158×` faster** (`157.9×`, `159.2×`; `0.016 µs / 128D vec`) |
+| **32-bit `BW16/4·BW16` bijection** (`100,000` blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
+| **48-bit `BW16/8·BW16` bijection** (`uint32 + uint16`, `100,000` blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact; `17,164/65,536` unique `hi16` in first 20k) |
+| **Exact `k2v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`293.50 MiB`** (**`6.11×`**, `2.621 bpd`, saved `1,498.50 MiB`; raw alloc matched) |
+| **Exact `k3v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`347.50 MiB`** (**`5.16×`**, `3.103 bpd`, saved `1,444.50 MiB`; raw T4 alloc logged `349.06 MiB`, `+1.56 MiB` unexplained) |
+| **Triton fused `q_bw16` vs eager PyTorch ref** | **`~158×` faster** (`157.9×`, `159.2×`; `0.016 µs / 128D vec`) |
 | **Triton fused `unpack + decode`** | **`0.019–0.020 µs / 128D vec`** |
 | **End-to-end `BW16-2b` encode (Triton + rot + norm)** | **`0.352 µs / 128D vec`** *(vs `0.028 µs` PyTorch `TurboQuant-2b` — `~12.6×` slower)* |
 
-*(See [`CHANGELOG.md`](CHANGELOG.md) for measurement corrections and earlier exploratory run notes.)*
+---
+
+## 1. Pre-Registered `N=48` Paired `k2v2` vs `k3v2` (`Qwen2.5-1.5B`, `98,304` tokens)
+
+Matched pullback (`0.92×14`), real FP16 norms, Layer 0 FP16, `seed=42` (`benchmarks/gpu_packed_nslice_k2k3.py`, commit `b666c28`):
+
+| Method (`α`, `w_K`, Synth SNR) | Mean ± SD(samp) | Med | Min | Max |
+|---|---:|---:|---:|---:|
+| `FP16` | `12.816 ± 3.800` | `12.66` | `6.71` | `23.79` |
+| `TQ k2v2` (`9.37 dB`) | `30.475 ± 11.213` | `29.81` | `14.42` | `64.64` |
+| `E8 alt k2v2` (`11.00`, `1.00790`, `9.82 dB`) | **`28.300 ± 9.962`** | **`28.18`** | `13.29` | **`60.31`** |
+| `BW16 alt k2v2` (`18.00`, `0.98525`, `10.40 dB`) | `33.120 ± 20.544` | `29.54` | **`13.20`** | `136.46` |
+| `TQ k3v2` (`14.71 dB`) | `17.192 ± 5.220` | `16.99` | `8.79` | `32.37` |
+| `E8 alt k3v2` (`20.00`, `1.00259`, `15.51 dB`) | `16.985 ± 5.130` | `16.51` | `8.71` | `30.51` |
+| **`BW16 alt k3v2`** (`34.00`, `1.00033`, `16.06 dB`) | **`16.171 ± 4.859`** | **`15.88`** | **`8.28`** | **`28.70`** |
+
+- **`k2v2` paired (`df=47`):** `E8 - TQ = -2.175` (`t=-6.28, p<1e-4, 42/48`); `BW16 - E8 = +4.820` (`t=+1.92, p=0.0607, 24/48`; max spike `S13: 136.46`).
+- **`k3v2` paired (`df=47`):** `BW16 - TQ = -1.021` (`t=-10.26, p<1e-4, 46/48`); `BW16 - E8 = -0.815` (`t=-4.54, p<1e-4, 39/48`); `E8 - TQ = -0.206` (`t=-1.17, p=0.2472, 33/48`).
 
 ---
 
-## 1. Primary Packed Benchmark: 10-Slice Locked-`alpha` Paired Test (`k2v2`)
+## 2. Five Packed `k3v2` Runs (Reported Separately — Not Pooled)
 
-[`benchmarks/gpu_packed_10slice_paired.py`](benchmarks/gpu_packed_10slice_paired.py) (commit `bddda00`) evaluates **10 non-overlapping 2048-token `Salesforce/wikitext` slices (`20,480` tokens)** on `Qwen2.5-1.5B` (Layer 0 FP16) with locked `alpha` and real FP16 norms. Best values among the two simulated rows and among the six packed rows are bolded separately.
+Matched `0.92×14`, real FP16 norms, Layer 0 FP16, `√(d/128)`-scaled legal alt-dither `α` grids (`benchmarks/gpu_step4_k3_packer_and_multiseed.py`, commits `14b8697` / `4b0ad4a`). Runs are **not pooled** because they span different models/seeds and share overlapping WikiText-2 slices.
 
-| Method (`alpha`, K SNR) | S1 | S2 | S3 | S4 | S5 | S6 | S7 | S8 | S9 | S10 | Mean ± Std (10) | No-S9 Mean |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `FP16 Baseline` | 13.41 | 16.36 | 16.40 | 11.29 | 13.42 | 7.28 | 7.77 | 10.36 | 14.88 | 12.06 | 12.324 ± 3.049 | 12.039 |
-| `TQ k2v2` (`9.37`) | 33.93 | 39.29 | 38.50 | 27.22 | 34.75 | 20.54 | 17.48 | 24.07 | 32.65 | 26.97 | 29.541 ± 7.068 | 29.194 |
-| `E8 sim` (`11.0`, `10.51`) | 28.51 | 31.57 | **30.13** | 20.87 | 26.82 | 15.24 | **14.79** | 19.45 | **27.14** | 22.64 | **23.716 ± 5.710** | 23.336 |
-| `E8 biased` (`11.0`, `9.83`) | **30.98** | 35.35 | 39.01 | **24.64** | 29.93 | 17.40 | 16.92 | 22.03 | **31.81** | 26.64 | **27.472 ± 6.953** | **26.989** |
-| `E8 alt` (`11.0`, `9.82`) | 33.15 | 35.22 | 38.98 | 25.89 | **29.74** | 18.41 | 17.24 | 21.96 | 32.42 | 26.40 | 27.943 ± 6.876 | 27.443 |
-| `BW16 sim` (`19.03`, `10.94`) | **27.33** | **30.76** | 31.63 | **20.30** | **25.68** | **14.42** | 16.58 | **18.99** | 44.50 | **22.23** | 25.243 ± 8.433 | **23.102** |
-| `BW16 biased` (`18.0`, `10.41`) | 32.10 | 33.79 | 38.33 | 27.36 | 30.11 | 16.90 | **16.85** | 23.32 | 45.83 | 33.35 | 29.794 ± 8.634 | 28.012 |
-| `BW16 alt` (`18.0`, `10.40`) | 32.20 | 33.89 | 36.13 | 27.12 | 36.39 | 18.33 | 22.01 | 33.72 | 59.17 | 29.76 | 32.871 ± 10.436 | 29.950 |
-| `BW16 biased` (`19.03`, `10.40`) | 43.89 | **32.51** | 38.53 | 25.59 | 36.66 | **16.21** | 35.97 | **20.70** | 62.74 | **23.00** | 33.581 ± 12.809 | 30.340 |
-| `BW16 alt` (`19.03`, `10.40`) | 32.47 | 35.94 | **34.18** | 27.44 | 29.87 | 16.93 | 25.05 | 22.14 | 59.66 | 27.98 | 31.166 ± 10.922 | 28.000 |
+| Model (`d`, seed, `N`) | FP16 | `TQ k3v2` | `E8 alt k3v2` | **`BW16 alt k3v2`** | `BW16 − E8` (`t`, `p`, wins) | `BW16 − TQ` (`t`, `p`, wins) |
+|---|---:|---:|---:|---:|---:|---:|
+| `Qwen2.5-1.5B` (`128`, `42`, `48`) | `12.816` | `17.192` | `16.985` | **`16.171`** | **`-0.815`** (`-4.54`, `<1e-4`, **`39/48`**) | **`-1.021`** (`-10.26`, `<1e-4`, **`46/48`**) |
+| `Qwen2.5-1.5B` (`128`, `123`, `24`) | `12.822` | `17.215` | `17.139` | **`16.196`** | **`-0.942`** (`-3.63`, `0.0014`, **`22/24`**) | **`-1.019`** (`-7.57`, `<1e-4`, **`24/24`**) |
+| `Qwen2.5-1.5B` (`128`, `999`, `24`) | `12.822` | `17.085` | **`16.524`** | `16.918` | `+0.394` (`+0.87`, `0.3947`, `17/24`) | `-0.167` (`-0.36`, `0.7235`, `19/24`) |
+| `TinyLlama-1.1B` (`64`, `42`, `24`) | `11.328` | `13.239` | `12.740` | **`12.455`** | **`-0.285`** (`-7.21`, `<1e-4`, **`23/24`**) | **`-0.784`** (`-15.53`, `<1e-4`, **`24/24`**) |
+| `SmolLM2-1.7B` (`64`, `42`, `24`) | `12.062` | `15.428` | `14.764` | **`14.089`** | **`-0.675`** (`-11.62`, `<1e-4`, **`24/24`**) | **`-1.339`** (`-18.89`, `<1e-4`, **`24/24`**) |
 
-**Key paired findings (A − B; negative = A lower PPL; `±` = population SD `ddof=0`; `t` uses sample SD `df=9`, crit `≈2.26`):**
-- **`E8` vs `TQ`:** `E8 biased − TQ = -2.069 ± 1.635` (**`t=-3.80`**, **`9/10`** wins); `E8 alt − TQ = -1.599 ± 1.677` (**`t=-2.86`**, **`9/10`**).
-- **`BW16` vs `E8` (packed):** `BW16` loses mean PPL on all 4 packed configs (**`+2.32` to `+6.11`**, `3–5/10` wins; `t = +1.13` to `+1.77`, not clearly distinguishable from zero) and still trails **without S9** (`+1.02` biased `18.0`, `+2.51` alt `18.0`, `+3.35` biased `19.03`, `+0.56` alt `19.03`).
-- **Simulated-to-packed gap (same `alpha`; mixes packing, dither, and pullback `0.88×`/12 vs `0.92×`/14):** `BW16 alt (19.03) − sim (19.03) = +5.923 ± 3.581` (`0/10`); `biased (19.03) − sim (19.03) = +8.338 ± 7.026` (`0/10`).
-- **Alternating dither:** Reduces 16D block mean bias `3.3×` (`0.001016 → 0.000312`) at unchanged SNR (`10.39 dB`), **but does not consistently improve perplexity across slices**.
-- **`alpha` sensitivity:** Biased `BW16` on S1 shifts from `43.89` (`19.03`) to `32.10` (`18.0`) while Gaussian SNR barely moves (`10.40` vs `10.41 dB`).
+*(Notes: `d=64` grid scaling by `√(d/128)` was fixed after an initial clipped run showed poor `E8` vs `TQ` results. On T4 CUDA RNG, `d=64` selected `BW16 α = 24.0416/13.0815`; a CPU check picked neighboring points `24.7487/12.7279` because CPU/CUDA RNG streams differ and the SNR peak is flat within `0.013–0.016 dB`. On `Qwen2.5-1.5B` seed `999`, 3 outlier slices `S22 +7.87`, `S23 +4.40`, `S4 +3.70` flipped the mean despite `17/24` wins vs `E8`.)*
 
 ---
 
-## 2. Multi-Model × 3-Seed *Simulated* Evaluation (`mean ± std`, Layer 0 FP16)
+## 3. Diagnostics (`benchmarks/gpu_diag_s9_matched.py`, `b666c28`)
 
-Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_multimodel_niah.py) (`b0d4279`, `seeds = [42, 123, 999]`, **un-dithered simulation**).
-
-- **vs `KIVI` (`+0.250 bpd` metadata):** `KIVI` wins simulated K SNR `6/6` and KL `5/6` (`BW16` lower on `TinyLlama k2v2`); `BW16` wins simulated PPL `6/6`.
-- **vs `TurboQuant` (simulated):** `BW16` wins K SNR, KL, and *simulated* PPL `6/6`.
-- **vs `E8` (simulated):** `BW16` wins K SNR (`+0.27` to `+0.55 dB`) and KL `6/6`; **`3–3` split on simulated PPL**.
-- **`k3v2` vs `k2v2`:** `k3v2` is the usable operating point (`BW16` PPL **`11.966–16.947`**, `100%` NIAH vs `80%` `KIVI`). `k2v2` degrades PPL severely.
-
-| Model (`head_dim`, FP16 PPL) | Metric | `KIVI` (1 run, +0.250 bpd) | `TurboQuant` | `E8` (`arXiv:2610.15384`) | **`BW16`** |
-|---|---|---:|---:|---:|---:|
-| **Qwen2.5-1.5B** (`128`, `13.409`) | `k3v2` K SNR / KL | **20.15 / 0.0422** | 14.61±0.15 / 0.1034 | 15.54±0.18 / 0.0836 | 16.09±0.07 / 0.0782 |
-| | `k3v2` PPL | 18.827 | 18.445±0.443 | **16.890±0.056** | 16.947±0.366 |
-| | `k2v2` K SNR / KL | **12.73 / 0.2435** | 9.29±0.06 / 0.3264 | 10.43±0.13 / 0.2651 | 10.75±0.05 / 0.2632 |
-| | `k2v2` PPL | 31.528 | 37.282±3.123 | **26.969±0.640** | 27.014±1.182 |
-| **SmolLM2-1.7B** (`64`, `12.405`) | `k3v2` K SNR / KL | **20.63 / 0.0443** | 14.75±0.03 / 0.0962 | 15.87±0.05 / 0.0765 | 16.33±0.05 / 0.0694 |
-| | `k3v2` PPL | 15.064 | 16.211±0.051 | 14.714±0.159 | **14.529±0.228** |
-| | `k2v2` K SNR / KL | **13.16 / 0.2344** | 9.39±0.03 / 0.3576 | 10.59±0.03 / 0.2759 | 10.86±0.02 / 0.2699 |
-| | `k2v2` PPL | 29.121 | 32.658±1.727 | 22.886±0.836 | **21.246±0.377** |
-| **TinyLlama-1.1B** (`64`, `10.804`) | `k3v2` K SNR / KL | **19.50 / 0.0224** | 14.74±0.06 / 0.0472 | 15.88±0.04 / 0.0361 | 16.42±0.02 / 0.0316 |
-| | `k3v2` PPL | 12.114 | 12.775±0.116 | **11.915±0.076** | 11.966±0.110 |
-| | `k2v2` K SNR / KL | **12.04** / 0.1404 | 9.40±0.03 / 0.1902 | 10.61±0.01 / 0.1389 | 10.90±0.01 / **0.1320** |
-| | `k2v2` PPL | 16.718 | 23.097±1.424 | 16.021±0.166 | **15.439±0.042** |
+- **Sim-to-packed gap (`0.51–0.73 dB`):** Matching pullback schedules (`0.88×12` vs `0.92×14`) rules out pullback mismatch as the main driver (`0.04–0.08 dB` shift). Un-dithered `BW16 sim` is not 32-bit packable (`22.16%` K / `22.53%` V coset collisions on real S9), and enforcing a bijection raises initial overload by `+11` to `+15` points. However, how much of the `0.51–0.73 dB` loss is caused by boundary ties alone remains **unconfirmed** pending a controlled ablation.
+- **S9 `k2v2` spike (`334.6–850.9` on chunk `c0`):** Zero-fallback is **`0.0000%` everywhere**. Single-layer attribution locates the spike in **Layer 1 (`||K||_max = 154.6`)**: keeping only L1 FP16 drops `BW16 alt (18.0)` `c0` from **`398.30 → 18.66`**, while quantizing only L1 jumps `12.09 → 301.57`. The underlying mechanism behind that jump remains **unconfirmed**.
 
 ---
 
-## Exact `BW16 / 4·BW16` Bit Layout (32 bits per 16D block)
+## Open Obstacles
 
-$$BW_{16} = \left\{ y \in \mathbb{Z}^{16} : (y \bmod 2) \in RM(1, 4),\;\; \sum_{i=1}^{16} y_i \equiv 0 \pmod{4} \right\}$$
-
-| Bits | Count | Meaning |
-|---|---|---|
-| `[0..4]` | 5 | `c_idx ∈ {0..31}` — `RM(1,4)` affine codeword index |
-| `[5..19]` | 15 | `b[0..14]` of `((y − c) / 2) mod 2` (`b[15]` recovered by parity) |
-| `[20..30]` | 11 | Non-pivot bits of `u = (y − c − 2b) / 4 mod RM(1,4)` |
-| `[31]` | 1 | Mod-4 parity `p = ((sum(u) − sum(v0)) // 2) & 1` |
+- **Asymmetric query scoring without a `2^32`/`2^48` LUT:** Unlike `E8` (`65,536`-entry LUT), `BW16` needs factored scoring or the `0.020 µs/vec` fused Triton decode cost.
+- **Encode latency:** Triton `BW16-2b` encode (`0.352 µs/vec`) is `~12.6×` slower than PyTorch `TurboQuant-2b` (`0.028 µs/vec`), and the Triton kernel is not yet extended to 48-bit `k3`.
+- **Scale & long context:** Testing `7B–8B` models (requiring a `>15 GB` GPU) and `RULER`/`LongBench` remains open.
 
 ---
 
-## Open Obstacles & Next Experiment
+## Paper & Repository Structure
 
-- **Asymmetric query scoring without a `2^32` LUT:** Unlike `E8` (`2^16 = 65,536`-entry LUT), `BW16` cannot use a flat lookup table; it needs factored scoring or the `0.020 µs/vec` fused Triton decode cost.
-- **S9 tail spike (appears even in simulation):** Next experiment should log **per-layer overload, pullback, and zero-fallback counts on S9** for both `BW16 sim` and `E8 sim`.
-- **Encode latency:** Triton fused `BW16-2b` encode (`0.352 µs/vec`) is `~12.6×` slower than PyTorch `TurboQuant-2b` (`0.028 µs/vec`).
-
----
-
-## Paper & Changelog
-
-- **Markdown paper:** [`paper/research_paper.md`](paper/research_paper.md)
-- **Single-column arXiv LaTeX:** [`paper/main.tex`](paper/main.tex)
+- **LaTeX paper:** [`paper/main.tex`](paper/main.tex)
 - **Corrections & debugging history:** [`CHANGELOG.md`](CHANGELOG.md)
-
-## Repository Structure
 
 ```text
 benchmarks/
-├── gpu_turboquant_vs_e8.py                 # Original V11 vs TurboQuant + Layer 0 outlier diagnostic
-├── gpu_lattice_bw16_vs_e8_vs_turboquant.py # BW16 vs E8 vs TurboQuant (k2v2 / k3v2 / k3v3)
-├── gpu_step1_uint32_vram_proof.py          # Bit-exact uint32 packer + exact 6.11x KV-cache proof
-├── gpu_step2_multimodel_niah.py            # 3-model x 3-seed + KIVI + Needle-in-a-Haystack
+├── gpu_turboquant_vs_e8.py                 # Legacy single-shell V11 vs TurboQuant + L0 diagnostic
+├── gpu_lattice_bw16_vs_e8_vs_turboquant.py # Initial un-dithered BW16 vs E8 vs TQ (k2v2/k3v2/k3v3)
+├── gpu_step1_uint32_vram_proof.py          # 32-bit uint32 bijection + exact 6.11x k2v2 VRAM proof
+├── gpu_step2_multimodel_niah.py            # 3-model x 3-seed simulation + KIVI + 10-trial NIAH
 ├── gpu_step3_triton_bw16.py                # Fused Triton GPU kernel (~158x vs eager ref)
-├── gpu_packed_vs_sim_multislice.py         # G/tie/bias diagnostics + archived 3-slice run
-└── gpu_packed_10slice_paired.py            # Primary 10-slice locked-alpha paired test (FP16 norms)
+├── gpu_packed_vs_sim_multislice.py         # G / tie rate / mean-bias diagnostics
+├── gpu_packed_10slice_paired.py            # Archived 10-slice locked-alpha k2v2 run
+├── gpu_diag_s9_matched.py                  # Matched pullback + collision + S9 L1 attribution
+├── gpu_packed_nslice_k2k3.py               # Pre-registered N=48 paired k2v2 & k3v2 benchmark
+└── gpu_step4_k3_packer_and_multiseed.py    # 48-bit BW16/8BW16 packer, k3v2 VRAM, multi-seed/d=64 k3v2
 ```
 
 ## License

@@ -1,6 +1,26 @@
 # Changelog & Measurement Corrections
 
-This file records internal benchmark labels, measurement corrections, and debugging notes moved out of the main paper text to keep [`paper/main.tex`](paper/main.tex) and [`paper/research_paper.md`](paper/research_paper.md) concise.
+This file records internal benchmark labels, measurement corrections, and debugging notes supporting [`paper/main.tex`](paper/main.tex) and [`README.md`](README.md).
+
+---
+
+## `d=64` Alpha Grid-Clipping Fix (`gpu_step4_k3_packer_and_multiseed.py`)
+- **Initial run (`14b8697`):** Reused the `d=128` $\alpha$-tuning grids for `TinyLlama-1.1B` (`d=64`) and `SmolLM2-1.7B` (`d=64`), causing both lattices to clip at the lower bound ($\alpha = 19.0/9.0$ for `E8`, $32.0/16.0$ for `BW16`) and artificially degrading `E8` vs. `TurboQuant` (`5/24` and `3/24` wins).
+- **Fix (`4b0ad4a`, applied after seeing those bad results):** Scaled the tuning grid by $\sqrt{d/128}$ and added edge-hit warnings. Re-running `--only-d64` on T4 CUDA produced strictly interior optima (`E8`: $14.1421/7.7782$, `BW16`: $24.0416/13.0815$), recovering clean `E8 > TQ` wins (`24/24` on both models) while `BW16` still beat `E8` (`23/24` `TinyLlama`, `24/24` `SmolLM2`) and `TQ` (`24/24` on both).
+- **Note on CPU vs. CUDA `BW16` `d=64` `α` difference:** Local CPU check with `seed=999` selected `BW16` `12.7279 / 24.7487` vs. T4 CUDA `13.0815 / 24.0416`. PyTorch CPU and CUDA RNG streams differ even for the same seed, and the `BW16` SNR curve is flat across those neighboring points (`10.509` vs. `10.496 dB` at 2-bit; `16.284` vs. `16.268 dB` at 3-bit).
+- **Action:** The clipped `14b8697` `d=64` rows are discarded and excluded from the paper and README.
+
+---
+
+## `k3v2` Memory Figure Note (`gpu_step4_k3_packer_and_multiseed.py`)
+- **Exact tensor bytes (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16):** `L0 FP16` (`64.00 MiB`) + `27 × K` (`50 B/vec`, `168.75 MiB`) + `27 × V` (`34 B/vec`, `114.75 MiB`) = **`347.50 MiB` (`3.103 bpd`, `5.16×`, saved `1,444.50 MiB`)**. Every individual tensor is an exact multiple of `512 B`.
+- **Raw CUDA allocation log:** `torch.cuda.memory_allocated()` logged `349.06 MiB` (`3.117 bpd`, `5.13×`) — **`+1.56 MiB` (`+0.45%`)** above exact tensor size; exact cause not yet isolated. Both `paper/main.tex` and `README.md` headline the exact tensor-size calculation (`347.50 MiB`) and disclose the `349.06 MiB` raw log transparently.
+
+---
+
+## CUDA `Long` Matmul Fix (`gpu_diag_s9_matched.py`)
+- **Initial run (`ed4e430`):** Part 1 completed cleanly, then Part 2 failed inside `_rm_from_pivots` with `NotImplementedError: "addmm_cuda" not implemented for 'Long'`.
+- **Fix (`b666c28`):** Cast the `{0,1}` matmul (max sum 4, exact in FP32) to float32 before rounding back to `int64`, added `BW16 alt a=17.0` to Part 2, and targeted Part 3 specifically at S9 chunk `c0`.
 
 ---
 
