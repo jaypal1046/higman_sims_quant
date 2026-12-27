@@ -1,6 +1,6 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[utf8]{inputenc}
-\usepackage[margin=0.85in]{geometry}
+\usepackage[margin=0.8in]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{booktabs}
 \usepackage{array}
@@ -9,10 +9,10 @@
 \usepackage{microtype}
 \usepackage{caption}
 \hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
-\setlength{\parskip}{0.45em}
+\setlength{\parskip}{0.38em}
 \setlength{\parindent}{0pt}
 
-\title{\textbf{An Exact, Packable 16-Dimensional Barnes--Wall ($BW_{16}$) Codec\\for Low-Bit Online KV-Cache Compression: Design and Measured Tradeoffs}}
+\title{\textbf{An Exact, Packable 16-Dimensional Barnes--Wall ($BW_{16}$)\\Codec for Low-Bit Online KV-Cache Compression:\\Design and Measured Tradeoffs}}
 
 \author{Jayprakash Pal\\
 Independent Researcher\\
@@ -206,12 +206,13 @@ $BW_{16}$ $k_3v_3$ & 3.125 & \textbf{16.06} & \textbf{16.20} & \textbf{0.0891} &
 \label{sec:packed}
 On $100{,}000$ random 16D blocks on Tesla T4, \texttt{pack\_bw16\_uint32} $\to$ \texttt{unpack\_bw16\_uint32} achieved $\max|y_{\mathrm{unpacked}} - y_{\mathrm{true}}| = \mathbf{0.000000}$ ($100.0000\%$ exact). For a $65{,}536$-token \textsc{Qwen2.5-1.5B} KV cache ($28$ layers, $2$ KV heads, $d=128$, Layer~0 FP16), exact memory drops from \textbf{$1{,}792.00\text{ MiB}$} ($16.000\text{ bpd}$) to \textbf{$293.50\text{ MiB}$} ($2.621\text{ bpd}$)---an exact \textbf{$6.11\times$ reduction} ($1{,}498.50\text{ MiB}$ saved). A single quantized layer ($4{,}096 \times 128$D) drops from $1{,}024.0\text{ KB}$ to $136.0\text{ KB}$ ($7.53\times$, $2.125\text{ bpd}$). (An earlier allocator-baseline bug and debugging notes are logged in \texttt{CHANGELOG.md}.)
 
-Table~\ref{tab:tenslice} presents our primary packed evaluation: a \textbf{10-slice locked-$\alpha$ paired $k_2v_2$ test} (\texttt{gpu\_packed\_10slice\_paired.py}, commit \texttt{bddda00}, $20{,}480$ tokens, real FP16 norms for every codec). Earlier single-slice and 3-slice exploratory tables are moved to Appendix~\ref{app:legacy}.
+Table~\ref{tab:tenslice} presents our primary packed evaluation: a \textbf{10-slice locked-$\alpha$ paired $k_2v_2$ test} ($20{,}480$ tokens, real FP16 norms for every codec; \texttt{gpu\_packed\_\allowbreak 10slice\_\allowbreak paired.py}, commit \texttt{bddda00}). Earlier single-slice and 3-slice exploratory tables are moved to Appendix~\ref{app:legacy}.
 
 \begin{table}[htbp]
 \centering
 \caption{Primary packed result: locked-$\alpha$ 10-slice paired $k_2v_2$ evaluation (\textsc{Qwen2.5-1.5B}, $20{,}480$ tokens, real FP16 norms, Layer~0 FP16; \texttt{gpu\_packed\_10slice\_paired.py}, commit \texttt{bddda00}). Best values among the two simulated rows and among the six packed rows are bolded separately.}
 \label{tab:tenslice}
+\setlength{\tabcolsep}{3.5pt}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lcccccccccc|cc}
 \toprule
