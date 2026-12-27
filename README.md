@@ -51,7 +51,7 @@ Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_mul
   - `k2v2`: FP16 `100%` | `KIVI` `20%` | `TurboQuant` `80%` | `E8` `80%` | `BW16` `60%`
 
 ### 2. Strictly Bit-Exact Packed `k2v2` (`1 slice, 1 seed`, Layer 0 FP16)
-Reduced-bias alternating-sign dither (`±eps` per block index, 0 extra bits) cuts 16D block mean bias nearly `4×` (`0.00110 → 0.000295`, not zero).
+Reduced-bias alternating-sign dither (`±eps` per block index, 0 extra bits) cuts 16D block mean bias `3.3×` (`0.001016 → 0.000312`, not zero).
 
 | Method | All / Q bpd | Bit-Exact Gaussian SNR | PPL (biased) | PPL (`±eps`) |
 |---|---:|---:|---:|---:|
@@ -99,7 +99,8 @@ benchmarks/
 ├── gpu_lattice_bw16_vs_e8_vs_turboquant.py # BW16 vs E8 vs TurboQuant (k2v2 / k3v2 / k3v3)
 ├── gpu_step1_uint32_vram_proof.py          # Bit-exact uint32 packer + exact 6.11x KV-cache proof
 ├── gpu_step2_multimodel_niah.py            # 3-model x 3-seed + KIVI + Needle-in-a-Haystack
-└── gpu_step3_triton_bw16.py                # Fused Triton GPU kernel (157.9x vs eager ref)
+├── gpu_step3_triton_bw16.py                # Fused Triton GPU kernel (~158x vs eager ref)
+└── gpu_packed_vs_sim_multislice.py         # G/tie/bias diagnostics + 3-slice packed vs sim
 ```
 
 *(Earlier Higman-Sims / single-shell E8 `V11` prototypes, drafts, and scratch logs remain recoverable in git history, e.g., `git show 1588d33:src/higman_sims_quant_v11.py`.)*

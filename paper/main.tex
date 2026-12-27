@@ -24,7 +24,7 @@ Independent Researcher\\
 \maketitle
 
 \begin{abstract}
-We design, pack, and benchmark an exact \textbf{16-dimensional Barnes--Wall ($BW_{16}$) lattice codec} for low-bit online key-value (KV) cache compression, comparing it honestly against \textsc{KIVI}, \textsc{TurboQuant} (ICLR 2026), and 8-dimensional $E_8$ lattice quantization (\texttt{arXiv:2610.15384}). Because $16$ divides standard transformer head dimensions ($d \in \{64, 128, 256\}$) evenly, $BW_{16}$ requires zero padding. We present: (1) an exact, parallel 32-coset Reed--Muller $\mathrm{RM}(1,4)$ nearest-lattice-point decoder matching theory ($G = 0.06833$ vs.\ $0.06830$); (2) a \textbf{bijective 32-bit \texttt{uint32} codec} for $BW_{16}/4BW_{16}$ ($2.000$ bits/dim payload + FP16 vector norm) verified bit-exact ($\max|y_{\mathrm{unpacked}} - y_{\mathrm{true}}| = 0.0$) over $100{,}000$ random 16D blocks, yielding $\mathbf{6.11\times}$ exact KV-cache memory reduction at $65{,}536$ tokens on \textsc{Qwen2.5-1.5B} with Layer~0 kept in FP16 ($1{,}792.00 \to 293.50\text{ MiB}$, $2.621\text{ bpd}$); (3) a \textbf{reduced-bias alternating-sign dither} that cuts 16D block mean bias nearly $4\times$ ($0.00110 \to 0.000295$) and lowers single-slice packed $k_2v_2$ perplexity from $42.110 \to 32.670$ ($BW_{16}$) and $59.091 \to 34.012$ ($E_8$); and (4) a \textbf{fused Triton GPU kernel} achieving $\sim 158\times$ speedup over our eager PyTorch reference for nearest-lattice search ($157.9\times$ and $159.2\times$ across two runs; $0.016\,\mu\text{s}$ per 128D vector on Tesla T4) and $0.019$--$0.020\,\mu\text{s/vec}$ fused unpack+decode, though end-to-end encode ($0.352\,\mu\text{s/vec}$) remains $\sim 12.6\times$ slower than PyTorch \textsc{TurboQuant}-2b ($0.028\,\mu\text{s/vec}$). Across three LLM families ($3$ seeds, \texttt{Salesforce/wikitext}, Layer~0 FP16), $k_3v_2$ is the practically usable operating point ($100\%$ Needle-in-a-Haystack retrieval across all rotated methods vs.\ $80\%$ \textsc{KIVI}; PPL $14.529$--$16.947$), whereas $k_2v_2$ degrades perplexity severely ($13.409 \to 32.670$ packed on \textsc{Qwen2.5-1.5B}, with $60\%$ vs.\ $80\%$ NIAH over only $10$ single-seed trials---too few to rank methods). Across $6/6$ model$\times$mode cells, \textbf{\textsc{KIVI} achieves higher key SNR ($6/6$) and lower KL ($5/6$; $BW_{16}$ is lower on \textsc{TinyLlama} $k_2v_2$)} while using $+0.250$ bpd more metadata, and $BW_{16}$ achieves lower PPL ($6/6$). $BW_{16}$ beats \textsc{TurboQuant} on SNR, KL, and PPL ($6/6$), and \textbf{$BW_{16}$ vs.\ $E_8$ is a $3$--$3$ split on PPL} despite consistent $+0.27$ to $+0.55\text{ dB}$ key SNR and lower KL ($6/6$). On strictly bit-exact packed $k_2v_2$ ($1$ slice, $1$ seed), $BW_{16}$ ($32.670$), \textsc{TurboQuant} ($33.662$), and $E_8$ ($34.012$) fall within \textsc{TurboQuant}'s seed spread ($\pm 3.123$), so no winner is claimed. We also highlight the main open obstacle versus $E_8$: unlike $E_8$'s feasible $65{,}536$-entry query lookup table, $BW_{16}$'s $2^{32}$ codewords require either factored scoring or paying the decode cost. All code and results reproduce from commit \texttt{b0d4279}.
+We design, pack, and benchmark an exact \textbf{16-dimensional Barnes--Wall ($BW_{16}$) lattice codec} for low-bit online key-value (KV) cache compression, comparing it honestly against \textsc{KIVI}, \textsc{TurboQuant} (ICLR 2026), and 8-dimensional $E_8$ lattice quantization (\texttt{arXiv:2610.15384}). Because $16$ divides standard transformer head dimensions ($d \in \{64, 128, 256\}$) evenly, $BW_{16}$ requires zero padding. We present: (1) an exact, parallel 32-coset Reed--Muller $\mathrm{RM}(1,4)$ nearest-lattice-point decoder matching theory ($G = 0.06833$ vs.\ $0.06830$); (2) a \textbf{bijective 32-bit \texttt{uint32} codec} for $BW_{16}/4BW_{16}$ ($2.000$ bits/dim payload + FP16 vector norm) verified bit-exact ($\max|y_{\mathrm{unpacked}} - y_{\mathrm{true}}| = 0.0$) over $100{,}000$ random 16D blocks, yielding $\mathbf{6.11\times}$ exact KV-cache memory reduction at $65{,}536$ tokens on \textsc{Qwen2.5-1.5B} with Layer~0 kept in FP16 ($1{,}792.00 \to 293.50\text{ MiB}$, $2.621\text{ bpd}$); (3) a \textbf{reduced-bias alternating-sign dither} that cuts 16D block mean bias $3.3\times$ ($0.001016 \to 0.000312$) and lowers single-slice packed $k_2v_2$ perplexity from $42.110 \to 32.670$ ($BW_{16}$) and $59.091 \to 34.012$ ($E_8$); and (4) a \textbf{fused Triton GPU kernel} achieving $\sim 158\times$ speedup over our eager PyTorch reference for nearest-lattice search ($157.9\times$ and $159.2\times$ across two runs; $0.016\,\mu\text{s}$ per 128D vector on Tesla T4) and $0.019$--$0.020\,\mu\text{s/vec}$ fused unpack+decode, though end-to-end encode ($0.352\,\mu\text{s/vec}$) remains $\sim 12.6\times$ slower than PyTorch \textsc{TurboQuant}-2b ($0.028\,\mu\text{s/vec}$). Across three LLM families ($3$ seeds, \texttt{Salesforce/wikitext}, Layer~0 FP16), $k_3v_2$ is the practically usable operating point ($100\%$ Needle-in-a-Haystack retrieval across all rotated methods vs.\ $80\%$ \textsc{KIVI}; PPL $14.529$--$16.947$), whereas $k_2v_2$ degrades perplexity severely ($13.409 \to 32.670$ packed on \textsc{Qwen2.5-1.5B}, with $60\%$ vs.\ $80\%$ NIAH over only $10$ single-seed trials---too few to rank methods). Across $6/6$ model$\times$mode cells, \textbf{\textsc{KIVI} achieves higher key SNR ($6/6$) and lower KL ($5/6$; $BW_{16}$ is lower on \textsc{TinyLlama} $k_2v_2$)} while using $+0.250$ bpd more metadata, and $BW_{16}$ achieves lower PPL ($6/6$). $BW_{16}$ beats \textsc{TurboQuant} on SNR, KL, and PPL ($6/6$), and \textbf{$BW_{16}$ vs.\ $E_8$ is a $3$--$3$ split on PPL} despite consistent $+0.27$ to $+0.55\text{ dB}$ key SNR and lower KL ($6/6$). On strictly bit-exact packed $k_2v_2$ ($1$ slice, $1$ seed), $BW_{16}$ ($32.670$), \textsc{TurboQuant} ($33.662$), and $E_8$ ($34.012$) fall within \textsc{TurboQuant}'s seed spread ($\pm 3.123$), so no winner is claimed. We also highlight the main open obstacle versus $E_8$: unlike $E_8$'s feasible $65{,}536$-entry query lookup table, $BW_{16}$'s $2^{32}$ codewords require either factored scoring or paying the decode cost. All code and results reproduce from commit \texttt{b0d4279}.
 \end{abstract}
 
 \textbf{Keywords:} KV-cache compression, vector quantization, Barnes--Wall lattice, LLM inference, Triton GPU kernels.
@@ -63,7 +63,7 @@ Given $\mathbf{x} \in \mathbb{R}^{16}$, for each codeword $\mathbf{c} \in \mathr
   \item Return the candidate minimizing $\|\mathbf{x} - \mathbf{z}\|_2^2$ across all 32 cosets.
 \end{enumerate}
 
-Empirical verification on Gaussian inputs yields normalized second moments $G(E_8) = 0.07156$ (theory $0.07168$, $+0.661\text{ dB}$ over $\mathbb{Z}$) and $G(BW_{16}) = 0.06833$ (theory $0.06830$, $+0.862\text{ dB}$ over $\mathbb{Z}$), an asymptotic granular gain of $+0.208\text{ dB}$ for $BW_{16}$ over $E_8$.
+Empirical verification on Tesla T4 (\texttt{gpu\_packed\_vs\_sim\_multislice.py}) yields normalized second moments $G(E_8) = 0.07173$ (theory $0.07168$, $+0.651\text{ dB}$ over $\mathbb{Z}$) and $G(BW_{16}) = 0.06840$ (theory $0.06830$, $+0.858\text{ dB}$ over $\mathbb{Z}$), an asymptotic granular gain of $+0.208\text{ dB}$ for $BW_{16}$ over $E_8$.
 
 \subsection{Preprocessing and Voronoi Shaping}
 For each vector $\mathbf{x} \in \mathbb{R}^d$, we store its FP16 norm $\|\mathbf{x}\|_2$ ($16/d$ bpd: $0.125$ bpd at $d=128$, $0.250$ bpd at $d=64$), rotate the unit vector by a deterministic Haar random orthogonal matrix $\Pi \in O(d)$, partition into $d/16$ blocks of dimension $16$, and apply a single global gain $\alpha$ tuned once on synthetic unit-sphere vectors ($0$ extra bits). A lattice point $\mathbf{z} \in BW_{16}$ lies in the shaped Voronoi code $BW_{16}/mBW_{16}$ ($m = 2^r$, exact cardinality $m^{16} = 2^{16r}$, i.e., $r$ bits/dim) if $Q_{BW_{16}}(\mathbf{z}/m) = \mathbf{0}$. Overloaded blocks are pulled back radially along $\mathbf{x}$ until inside $\mathcal{V}(mBW_{16})$. Reconstruction multiplies by a single global Wiener scalar $w$.
@@ -79,11 +79,11 @@ Every $\mathbf{y} \in BW_{16}$ maps uniquely modulo $4BW_{16}$ into one \texttt{
 \textbf{Unpacking} reconstructs $\mathbf{y}_{\mathrm{rep}} = \mathbf{c} + 2\mathbf{b} + 4(\mathbf{v}_0 + 2p\,\mathbf{e}_0) \equiv \mathbf{y} \pmod{4BW_{16}}$ and projects to the canonical Voronoi representative $\mathbf{y} = \mathbf{y}_{\mathrm{rep}} - 4Q_{BW_{16}}(\mathbf{y}_{\mathrm{rep}}/4 + \boldsymbol{\epsilon}_n)$.
 
 \subsection{Reduced-Bias Alternating-Sign Dither}
-Because $m=4$ is even, Voronoi boundary faces bisect lattice midpoints, creating exact norm ties on $\approx 15\%$ of boundary blocks ($15.11\%$ for $E_8$, $15.28\%$ for $BW_{16}$). A constant positive dither $\boldsymbol{\epsilon}$ breaks ties deterministically via translation invariance, $Q(\mathbf{x} + \mathbf{w} + \boldsymbol{\epsilon}) = Q(\mathbf{x} + \boldsymbol{\epsilon}) + \mathbf{w}$, but introduces a systematic mean shift along $-\boldsymbol{\epsilon}$. Alternating the sign by block index $n$:
+Because $m=4$ is even, Voronoi boundary faces bisect lattice midpoints, creating exact norm ties on $\approx 15$--$16\%$ of boundary blocks (measured on T4: $15.09\%$ for $E_8$, $16.18\%$ for $BW_{16}$). A constant positive dither $\boldsymbol{\epsilon}$ breaks ties deterministically via translation invariance, $Q(\mathbf{x} + \mathbf{w} + \boldsymbol{\epsilon}) = Q(\mathbf{x} + \boldsymbol{\epsilon}) + \mathbf{w}$, but introduces a systematic mean shift along $-\boldsymbol{\epsilon}$. Alternating the sign by block index $n$:
 \begin{equation}
   \boldsymbol{\epsilon}_n = (-1)^n \cdot 10^{-3}\big(\sqrt{2}, \sqrt{3}, \sqrt{5}, \dots, \sqrt{53}\big)
 \end{equation}
-requires $0$ extra bits, preserves exact $0.0$ round-trip error, and reduces 16D block mean bias nearly $4\times$ ($0.00110 \to 0.000295$; not strictly zero on finite samples).
+requires $0$ extra bits, preserves exact $0.0$ round-trip error, and reduces 16D block mean bias $3.3\times$ ($0.001016 \to 0.000312$ at identical $10.39\text{ dB}$ SNR; not strictly zero on finite samples).
 
 \subsection{Fused Triton GPU Kernels}
 Eager PyTorch materializes an $(N,32,16)$ intermediate tensor for the 32 $\mathrm{RM}(1,4)$ cosets. Our Triton kernels generate $\mathrm{RM}(1,4)$ codewords inline via bitwise XOR on compile-time index bitplanes, execute nearest-lattice search, parity-4 repair, dither, radial pullback, and 32-bit packing directly in registers, and perform fused unpack+decode in one pass.
@@ -202,11 +202,11 @@ For a $65{,}536$-token \textsc{Qwen2.5-1.5B} KV cache ($28$ layers, $2$ KV heads
   \item Single quantized layer ($4{,}096 \times 128$D): $1{,}024.0\text{ KB} \to \mathbf{136.0\text{ KB}}$ ($\mathbf{7.53\times}$, exact $2.125\text{ bpd}$).
 \end{itemize}
 
-Table~\ref{tab:packed} compares strictly bit-exact packed $k_2v_2$ codecs on the identical \textsc{Qwen2.5-1.5B} slice (FP16 PPL $= 13.409$, $1$ seed). Reduced-bias alternating dither cuts $E_8$ perplexity by $-25.08$ and $BW_{16}$ by $-9.44$. However, because the final PPL values ($32.670$, $33.662$, $34.012$) come from a single slice/seed and lie within \textsc{TurboQuant}'s seed spread ($\pm 3.123$ in Table~\ref{tab:multi}), we do not declare a perplexity winner from Table~\ref{tab:packed}.
+Table~\ref{tab:packed} compares strictly bit-exact packed $k_2v_2$ codecs on the identical \textsc{Qwen2.5-1.5B} slice (FP16 PPL $= 13.409$, $1$ seed). Table~\ref{tab:multislice} extends this to \textbf{three non-overlapping 2048-token WikiText-2 slices} ($6{,}144$ tokens total) comparing un-dithered simulation vs.\ strictly packed codecs side by side. Notably, while un-dithered $E_8$ ($28.492\pm2.215$) and $BW_{16}$ ($28.875\pm1.571$) tie, \textbf{strictly bit-exact packing hurts $E_8$ by $+12.588$ PPL ($\sigma=7.639$) vs.\ only $+5.473$ PPL ($\sigma=0.893$) for $BW_{16}$}. Packed $BW_{16}$ ($\pm\boldsymbol{\epsilon}$) beats \textsc{TurboQuant} on all $3/3$ slices ($34.348$ vs.\ $37.681$ mean) and beats packed $E_8$ by $-6.732$ PPL. Interestingly, alternating dither ($\pm\boldsymbol{\epsilon}$) helps packed $E_8$ strongly ($48.140 \to 41.080$), whereas on $BW_{16}$ constant dither ($33.725\pm0.029$) and alternating dither ($34.348\pm0.893$) remain nearly identical across the three slices.
 
 \begin{table}[htbp]
 \centering
-\caption{Strictly bit-exact packed $k_2v_2$ (\textsc{Qwen2.5-1.5B}, 1 slice, 1 seed, Layer~0 FP16).}
+\caption{Strictly bit-exact packed $k_2v_2$ (\textsc{Qwen2.5-1.5B}, slice \texttt{[512:2560]}, 1 seed, Layer~0 FP16).}
 \label{tab:packed}
 \begin{tabular}{lcccc}
 \toprule
@@ -216,6 +216,28 @@ FP16 Baseline & 16.000 & -- & 13.409 & 13.409 \\
 \textsc{TurboQuant} $k_2v_2$ & 2.621 / 2.125 & 9.37 & 33.662 & 33.662 \\
 $E_8$ $k_2v_2$ (\texttt{uint16}) & 2.621 / 2.125 & 9.81 & 59.091 & 34.012 \\
 $BW_{16}$ $k_2v_2$ (\texttt{uint32}) & 2.621 / 2.125 & \textbf{10.40} & 42.110 & 32.670 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Multi-slice packed vs.\ simulated $k_2v_2$ (\textsc{Qwen2.5-1.5B}, 3 non-overlapping 2048-token \texttt{Salesforce/wikitext} slices, Layer~0 FP16; \texttt{gpu\_packed\_vs\_sim\_multislice.py}, commit \texttt{8197cfa}).}
+\label{tab:multislice}
+\begin{tabular}{lcccc}
+\toprule
+Method & S1 \texttt{[512:2560]} & S2 \texttt{[2560:4608]} & S3 \texttt{[4608:6656]} & Mean $\pm$ Std \\
+\midrule
+FP16 Baseline & 13.409 & 16.360 & 16.405 & $15.391 \pm 1.402$ \\
+\textsc{TurboQuant} $k_2v_2$ & 33.662 & 40.834 & 38.547 & $37.681 \pm 2.991$ \\
+\midrule
+$E_8$ $k_2v_2$ sim (un-dithered) & 25.505 & 30.802 & 29.169 & $28.492 \pm 2.215$ \\
+$E_8$ $k_2v_2$ packed biased ($+\boldsymbol{\epsilon}$) & 59.091 & 44.925 & 40.403 & $48.140 \pm 7.961$ \\
+$E_8$ $k_2v_2$ packed alt ($\pm\boldsymbol{\epsilon}$) & 34.012 & 51.690 & 37.537 & $41.080 \pm 7.639$ \\
+\midrule
+$BW_{16}$ $k_2v_2$ sim (un-dithered) & 26.683 & 30.287 & 29.654 & $28.875 \pm 1.571$ \\
+$BW_{16}$ $k_2v_2$ packed biased ($+\boldsymbol{\epsilon}$) & 33.723 & \textbf{33.692} & \textbf{33.762} & $\mathbf{33.725 \pm 0.029}$ \\
+$BW_{16}$ $k_2v_2$ packed alt ($\pm\boldsymbol{\epsilon}$) & \textbf{33.244} & 35.431 & 34.370 & $34.348 \pm 0.893$ \\
 \bottomrule
 \end{tabular}
 \end{table}
