@@ -301,13 +301,14 @@ def main():
     n_vecs_per_layer = kv_heads * seq_len
     if DEVICE == "cuda":
         gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+        base0_mb = torch.cuda.memory_allocated() / (1024 ** 2)
         fp16_cache = [
             (torch.randn(n_vecs_per_layer, head_dim, dtype=torch.float16, device=DEVICE),
              torch.randn(n_vecs_per_layer, head_dim, dtype=torch.float16, device=DEVICE))
             for _ in range(n_layers)
         ]
         torch.cuda.synchronize()
-        fp16_mb = torch.cuda.memory_allocated() / (1024 ** 2)
+        fp16_mb = torch.cuda.memory_allocated() / (1024 ** 2) - base0_mb
         del fp16_cache
         gc.collect(); torch.cuda.empty_cache()
 
