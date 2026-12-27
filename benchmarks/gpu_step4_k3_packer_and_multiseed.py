@@ -232,7 +232,13 @@ class LatticeAltCodec:
         X = X / torch.linalg.norm(X, dim=-1, keepdim=True).clamp_min(1e-12)
         sub = (X @ self.PiT).reshape(-1, self.bd)[:4096]
         if alpha is None:
-            grid = ([9.0, 10.0, 10.5, 11.0, 11.5, 12.0] if bits == 2 else [19.0, 20.0, 21.0, 22.0, 23.0]) if lattice == "E8" else ([16.0, 17.0, 17.5, 18.0, 18.5, 19.0] if bits == 2 else [32.0, 33.0, 34.0, 35.0, 36.0])
+            sc = math.sqrt(dim / 128.0)
+            base_grid = (
+                [9.0, 10.0, 10.5, 11.0, 11.5, 12.0] if bits == 2 else [18.0, 19.0, 20.0, 21.0, 22.0, 23.0]
+            ) if lattice == "E8" else (
+                [16.0, 17.0, 17.5, 18.0, 18.5, 19.0] if bits == 2 else [31.0, 32.0, 33.0, 34.0, 35.0, 36.0]
+            )
+            grid = [round(a * sc, 4) for a in base_grid]
             best_a, best_s = grid[0], -1e9
             for a in grid:
                 z = self._quant(sub, a)
@@ -241,6 +247,8 @@ class LatticeAltCodec:
                 s = snr_db(sub, zh * w)
                 if s > best_s:
                     best_s, best_a = s, a
+            if best_a in (grid[0], grid[-1]):
+                print(f"  [WARN] {lattice} d={dim} b={bits} alpha={best_a} hit grid edge [{grid[0]}, {grid[-1]}]")
             self.alpha = float(best_a)
         else:
             self.alpha = float(alpha)
@@ -326,97 +334,102 @@ def eval_slice(model, ids: torch.Tensor, kq, vq) -> float:
 
 
 def main():
+    import sys
+    only_d64 = "--only-d64" in sys.argv
     t0 = time.time()
     print("=" * 96)
-    print("  STEP 4: EXPLICIT 48-BIT BW16/8*BW16 PACKER + MULTI-SEED & CROSS-MODEL PACKED k3v2")
+    print("  STEP 4: EXPLICIT 48-BIT BW16/8*BW16 PACKER + MULTI-SEED & CROSS-MODEL PACKED k3v2" + (" [--only-d64]" if only_d64 else ""))
     print("=" * 96)
     print(f"Device: {DEVICE}" + (f" | {torch.cuda.get_device_name(0)}" if DEVICE == "cuda" else ""))
     rm, bits_mat = build_rm14(DEVICE)
 
-    # --- PART 1: 48-bit bijection proof (100,000 random 16D blocks) ---
-    print("\n[1/4] Testing explicit 48-bit (uint32 + uint16) BW16/8*BW16 bijection on 100,000 blocks...")
-    g = torch.Generator(device=DEVICE).manual_seed(2026)
-    n_test = 100_000
-    max_err_all = 0.0
-    exact_all = 0
-    uniq_hi = set()
-    for off in range(0, n_test, 20_000):
-        m = 20_000
-        eps = make_dither(16, m, True, DEVICE)
-        raw = q_bw16(torch.randn(m, 16, generator=g, device=DEVICE) * 12.0, rm)
-        y_true = raw - 8.0 * q_bw16(raw * 0.125 + eps, rm)
-        shift = 8.0 * q_bw16(torch.randn(m, 16, generator=g, device=DEVICE) * 3.0, rm)
-        lo32, hi16 = pack_bw16_48bit(y_true + shift, rm, bits_mat)
-        y_rec = unpack_bw16_48bit(lo32, hi16, rm, eps)
-        err = (y_rec - y_true).abs()
-        max_err_all = max(max_err_all, float(err.max().item()))
-        exact_all += int((err.max(dim=1).values == 0).sum().item())
-        if off == 0:
-            uniq_hi.update(torch.unique(hi16).cpu().tolist())
-    print(f"  Total blocks tested       : {n_test:,}")
-    print(f"  max |y_unpacked - y_true| : {max_err_all:.6e}  (MUST BE 0.0!)")
-    print(f"  Exact vector match rate   : {exact_all / n_test * 100:.4f}%")
-    print(f"  Unique hi16 in first 20k  : {len(uniq_hi):,} / 65,536 (expected ~17,234 uniform)")
+    n_test, max_err_all, exact_all, uniq_hi, vram, sweep, k2_spikes = 0, 0.0, 0, set(), {}, {}, None
+    if not only_d64:
+        # --- PART 1: 48-bit bijection proof (100,000 random 16D blocks) ---
+        print("\n[1/4] Testing explicit 48-bit (uint32 + uint16) BW16/8*BW16 bijection on 100,000 blocks...")
+        g = torch.Generator(device=DEVICE).manual_seed(2026)
+        n_test = 100_000
+        for off in range(0, n_test, 20_000):
+            m = 20_000
+            eps = make_dither(16, m, True, DEVICE)
+            raw = q_bw16(torch.randn(m, 16, generator=g, device=DEVICE) * 12.0, rm)
+            y_true = raw - 8.0 * q_bw16(raw * 0.125 + eps, rm)
+            shift = 8.0 * q_bw16(torch.randn(m, 16, generator=g, device=DEVICE) * 3.0, rm)
+            lo32, hi16 = pack_bw16_48bit(y_true + shift, rm, bits_mat)
+            y_rec = unpack_bw16_48bit(lo32, hi16, rm, eps)
+            err = (y_rec - y_true).abs()
+            max_err_all = max(max_err_all, float(err.max().item()))
+            exact_all += int((err.max(dim=1).values == 0).sum().item())
+            if off == 0:
+                uniq_hi.update(torch.unique(hi16).cpu().tolist())
+        print(f"  Total blocks tested       : {n_test:,}")
+        print(f"  max |y_unpacked - y_true| : {max_err_all:.6e}  (MUST BE 0.0!)")
+        print(f"  Exact vector match rate   : {exact_all / n_test * 100:.4f}%")
+        print(f"  Unique hi16 in first 20k  : {len(uniq_hi):,} / 65,536 (expected ~17,234 uniform)")
 
-    # --- PART 2: Real GPU VRAM measurement for k3v2 (T=65,536, Layer 0 FP16) ---
-    print("\n[2/4] Measuring REAL VRAM for Qwen2.5-1.5B k3v2 (28L, 2 KV heads, d=128, T=65,536, L0 FP16)...")
-    vram = {}
-    if DEVICE == "cuda":
-        torch.cuda.empty_cache()
-        base0 = torch.cuda.memory_allocated() / (1024 ** 2)
-        T, H, D, L = 65536, 2, 128, 28
-        # FP16 baseline (allocate all 28 layers K & V)
-        fp16_buf = [torch.zeros(H, T, D, dtype=torch.float16, device=DEVICE) for _ in range(2 * L)]
-        fp16_mb = torch.cuda.memory_allocated() / (1024 ** 2) - base0
-        del fp16_buf
-        torch.cuda.empty_cache()
-        # k3v2 packed: L0 FP16 K+V; L1..27 K = uint32+uint16+FP16 norm, V = uint32+FP16 norm
-        l0 = [torch.zeros(H, T, D, dtype=torch.float16, device=DEVICE) for _ in range(2)]
-        ks = [(torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE),
-               torch.zeros(H * T, D // 16, dtype=torch.int16, device=DEVICE),
-               torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE)) for _ in range(L - 1)]
-        vs = [(torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE),
-               torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE)) for _ in range(L - 1)]
-        k3v2_mb = torch.cuda.memory_allocated() / (1024 ** 2) - base0
-        del l0, ks, vs
-        torch.cuda.empty_cache()
-        vram = {"fp16_mib": fp16_mb, "k3v2_mib": k3v2_mb, "ratio": fp16_mb / k3v2_mb, "saved_mib": fp16_mb - k3v2_mb, "bpd": 16.0 * k3v2_mb / fp16_mb}
-        print(f"  FP16 KV cache (real alloc)        : {fp16_mb:8.2f} MiB (16.000 bpd)")
-        print(f"  BW16 k3v2 + L0 FP16 (real alloc)  : {k3v2_mb:8.2f} MiB ({vram['bpd']:6.3f} bpd)")
-        print(f"  REAL GPU VRAM REDUCTION           : {vram['ratio']:7.2f}x (saved {vram['saved_mib']:.2f} MiB!)")
+        # --- PART 2: Real GPU VRAM measurement for k3v2 (T=65,536, Layer 0 FP16) ---
+        print("\n[2/4] Measuring REAL VRAM for Qwen2.5-1.5B k3v2 (28L, 2 KV heads, d=128, T=65,536, L0 FP16)...")
+        if DEVICE == "cuda":
+            torch.cuda.empty_cache()
+            base0 = torch.cuda.memory_allocated() / (1024 ** 2)
+            T, H, D, L = 65536, 2, 128, 28
+            fp16_buf = [torch.zeros(H, T, D, dtype=torch.float16, device=DEVICE) for _ in range(2 * L)]
+            fp16_mb = torch.cuda.memory_allocated() / (1024 ** 2) - base0
+            del fp16_buf
+            torch.cuda.empty_cache()
+            l0 = [torch.zeros(H, T, D, dtype=torch.float16, device=DEVICE) for _ in range(2)]
+            ks = [(torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE),
+                   torch.zeros(H * T, D // 16, dtype=torch.int16, device=DEVICE),
+                   torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE)) for _ in range(L - 1)]
+            vs = [(torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE),
+                   torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE)) for _ in range(L - 1)]
+            k3v2_mb = torch.cuda.memory_allocated() / (1024 ** 2) - base0
+            del l0, ks, vs
+            torch.cuda.empty_cache()
+            vram = {"fp16_mib": fp16_mb, "k3v2_mib": k3v2_mb, "ratio": fp16_mb / k3v2_mb, "saved_mib": fp16_mb - k3v2_mb, "bpd": 16.0 * k3v2_mb / fp16_mb}
+            print(f"  FP16 KV cache (real alloc)        : {fp16_mb:8.2f} MiB (16.000 bpd)")
+            print(f"  BW16 k3v2 + L0 FP16 (real alloc)  : {k3v2_mb:8.2f} MiB ({vram['bpd']:6.3f} bpd)")
+            print(f"  REAL GPU VRAM REDUCTION           : {vram['ratio']:7.2f}x (saved {vram['saved_mib']:.2f} MiB!)")
 
-    # --- PART 3: Synthetic k3 alpha sweep (overload %, Wiener w, SNR) ---
-    print("\n[3/4] Synthetic k3 (m=8) legal alt-dither alpha sweep (d=128, 4096 blocks, seed=999):")
-    sweep = {}
-    for lat, grid in [("E8", [18.0, 19.0, 20.0, 21.0, 22.0, 23.0]), ("BW16", [31.0, 32.0, 33.0, 34.0, 35.0, 36.0])]:
-        bd = 8 if lat == "E8" else 16
-        Pi = random_orthogonal(128, 42, DEVICE)
-        gs = torch.Generator(device=DEVICE).manual_seed(999)
-        X = torch.randn(512, 128, generator=gs, device=DEVICE)
-        X = X / torch.linalg.norm(X, dim=-1, keepdim=True).clamp_min(1e-12)
-        sub = (X @ Pi.T).reshape(-1, bd)[:4096]
-        codec = LatticeAltCodec(lat, 128, 3, rm, 42, alpha=grid[0])
-        sweep[lat] = []
-        for a in grid:
-            z, ov = codec._quant(sub, a, return_ov=True)
-            zh = z / a
-            w = float((sub * zh).sum() / (zh.pow(2).sum() + 1e-12))
-            s = snr_db(sub, zh * w)
-            sweep[lat].append({"alpha": a, "ov": ov, "w": w, "snr_db": s})
-            print(f"  {lat:<4} k3 a={a:5.1f} | ov={ov*100:5.2f}% | w={w:.5f} | SNR={s:.2f} dB")
+        # --- PART 3: Synthetic k3 alpha sweep (overload %, Wiener w, SNR) ---
+        print("\n[3/4] Synthetic k3 (m=8) legal alt-dither alpha sweep (d=128, 4096 blocks, seed=999):")
+        for lat, grid in [("E8", [18.0, 19.0, 20.0, 21.0, 22.0, 23.0]), ("BW16", [31.0, 32.0, 33.0, 34.0, 35.0, 36.0])]:
+            bd = 8 if lat == "E8" else 16
+            Pi = random_orthogonal(128, 42, DEVICE)
+            gs = torch.Generator(device=DEVICE).manual_seed(999)
+            X = torch.randn(512, 128, generator=gs, device=DEVICE)
+            X = X / torch.linalg.norm(X, dim=-1, keepdim=True).clamp_min(1e-12)
+            sub = (X @ Pi.T).reshape(-1, bd)[:4096]
+            codec = LatticeAltCodec(lat, 128, 3, rm, 42, alpha=grid[0])
+            sweep[lat] = []
+            for a in grid:
+                z, ov = codec._quant(sub, a, return_ov=True)
+                zh = z / a
+                w = float((sub * zh).sum() / (zh.pow(2).sum() + 1e-12))
+                s = snr_db(sub, zh * w)
+                sweep[lat].append({"alpha": a, "ov": ov, "w": w, "snr_db": s})
+                print(f"  {lat:<4} k3 a={a:5.1f} | ov={ov*100:5.2f}% | w={w:.5f} | SNR={s:.2f} dB")
 
-    # Inspect prior k2v2 max spike slice if JSON exists
-    k2_spikes = None
-    if os.path.exists("packed_nslice_k2k3_results.json"):
-        prev = json.load(open("packed_nslice_k2k3_results.json"))
-        bw = np.array(prev["results"]["BW16 alt k2v2"])
-        e8 = np.array(prev["results"]["E8 alt k2v2"])
-        tq = np.array(prev["results"]["TQ k2v2"])
-        top5 = np.argsort(-bw)[:5].tolist()
-        k2_spikes = [{"slice": i + 1, "BW16": float(bw[i]), "E8": float(e8[i]), "TQ": float(tq[i])} for i in top5]
-        print("\n  Top 5 BW16 alt k2v2 spike slices from packed_nslice_k2k3_results.json:")
-        for r in k2_spikes:
-            print(f"    S{r['slice']:<2}: BW16={r['BW16']:6.2f} | E8={r['E8']:5.2f} | TQ={r['TQ']:5.2f}")
+        if os.path.exists("packed_nslice_k2k3_results.json"):
+            prev = json.load(open("packed_nslice_k2k3_results.json"))
+            bw = np.array(prev["results"]["BW16 alt k2v2"])
+            e8 = np.array(prev["results"]["E8 alt k2v2"])
+            tq = np.array(prev["results"]["TQ k2v2"])
+            top5 = np.argsort(-bw)[:5].tolist()
+            k2_spikes = [{"slice": i + 1, "BW16": float(bw[i]), "E8": float(e8[i]), "TQ": float(tq[i])} for i in top5]
+            print("\n  Top 5 BW16 alt k2v2 spike slices from packed_nslice_k2k3_results.json:")
+            for r in k2_spikes:
+                print(f"    S{r['slice']:<2}: BW16={r['BW16']:6.2f} | E8={r['E8']:5.2f} | TQ={r['TQ']:5.2f}")
+
+    # Inspect Qwen seed=999 outlier slice(s) if prior Step 4 JSON exists
+    if only_d64 and os.path.exists("step4_k3_packer_multiseed_results.json"):
+        prev4 = json.load(open("step4_k3_packer_multiseed_results.json"))
+        q999 = prev4["runs"]["Qwen/Qwen2.5-1.5B-Instruct"]["seeds"]["999"]
+        bw9, e89, tq9 = np.array(q999["BW16"]), np.array(q999["E8"]), np.array(q999["TQ"])
+        diff9 = bw9 - e89
+        print("\n  Top 5 Qwen2.5-1.5B k3v2 seed=999 (BW16 - E8) spike slices:")
+        for idx in np.argsort(-diff9)[:5]:
+            print(f"    S{idx+1:<2}: BW16={bw9[idx]:6.2f} | E8={e89[idx]:5.2f} | TQ={tq9[idx]:5.2f} | BW16-E8={diff9[idx]:+6.2f}")
 
     # --- PART 4: Multi-seed Qwen2.5 + Cross-model packed k3v2 (N=24 slices) ---
     print("\n[4/4] Multi-seed & cross-model packed k3v2 (N=24 slices = 49,152 tokens, matched 0.92x14, FP16 norms)")
@@ -426,11 +439,18 @@ def main():
     text = "\n\n".join(x["text"] for x in ds if x["text"].strip())
     n_slices = 24
 
-    runs = [
-        ("Qwen/Qwen2.5-1.5B-Instruct", [123, 999]),
-        ("HuggingFaceTB/SmolLM2-1.7B-Instruct", [42]),
-        ("TinyLlama/TinyLlama-1.1B-Chat-v1.0", [42]),
-    ]
+    runs = (
+        [
+            ("TinyLlama/TinyLlama-1.1B-Chat-v1.0", [42]),
+            ("HuggingFaceTB/SmolLM2-1.7B-Instruct", [42]),
+        ]
+        if only_d64
+        else [
+            ("Qwen/Qwen2.5-1.5B-Instruct", [123, 999]),
+            ("HuggingFaceTB/SmolLM2-1.7B-Instruct", [42]),
+            ("TinyLlama/TinyLlama-1.1B-Chat-v1.0", [42]),
+        ]
+    )
     all_out = {}
     for model_id, seeds in runs:
         tok = AutoTokenizer.from_pretrained(model_id)
@@ -469,9 +489,19 @@ def main():
         if DEVICE == "cuda":
             torch.cuda.empty_cache()
 
-    out_path = "step4_k3_packer_multiseed_results.json"
+    out_path = "step4b_d64_fair_k3v2_results.json" if only_d64 else "step4_k3_packer_multiseed_results.json"
     with open(out_path, "w") as f:
-        json.dump({"bijection": {"n": n_test, "max_err": max_err_all, "exact_rate": exact_all / n_test, "unique_hi16_20k": len(uniq_hi)}, "vram": vram, "sweep": sweep, "k2_spikes": k2_spikes, "runs": all_out}, f, indent=2)
+        json.dump(
+            {
+                "bijection": None if n_test == 0 else {"n": n_test, "max_err": max_err_all, "exact_rate": exact_all / n_test, "unique_hi16_20k": len(uniq_hi)},
+                "vram": vram,
+                "sweep": sweep,
+                "k2_spikes": k2_spikes,
+                "runs": all_out,
+            },
+            f,
+            indent=2,
+        )
     print(f"\nSaved {out_path} in {time.time() - t0:.1f}s")
     print("DONE!")
 
