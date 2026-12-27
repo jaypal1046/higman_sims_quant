@@ -4,6 +4,15 @@ This file records internal benchmark labels, measurement corrections, and debugg
 
 ---
 
+## Spherical-Shell Lattice Comparison (`gpu_spherical_shell_k2k3.py`, `c4fe7eb`)
+- Evaluated exact theta-series spherical-shell baselines on `N=48` (`Qwen2.5-1.5B`, Layer 0 FP16, real FP16 norms, fresh second T4 VM):
+  - `E8-sph-3b` (`||y||^2 <= 44`, `16,702,321 < 2^24` exact 24b K) + `E8P-65536` V: `16.590 ± 5.037` PPL (`15.75 / 10.47 dB`).
+  - `BW16-sph*` oracle (`||y||^2 <= 52`, `4.027e9 < 2^32`; `<= 212`, `2.513e14 < 2^48`; explicit indexer TBD): `25.971 ± 9.163` (`k2v2`, med `24.78`, max `50.26`) and `15.962 ± 4.755` (`k3v2`).
+  - **Cross-VM reproduction:** `BW16/8BW16 alt k3v2` (`16.171 ± 4.859`) and `E8P-65536 k2v2` (`24.949 ± 8.528`) reproduced identically across two separate T4 VMs and Google accounts.
+  - **Key outcomes:** Packed `BW16/8BW16 k3v2` beat `E8-sph-3b + E8P-65536` (`PPL -0.420, p=0.0075`, `log-PPL -0.0245, p=0.0114, 33/48`); oracle `BW16-sph* k3v2` reached `15.962` (`41/48`). At `k2v2`, spherical shaping cured the `136.46` spike (`25.971`, max `50.26`), yet still trailed `E8P-65536` on `log-PPL` (`+0.0380, p=0.0228, 18/48`).
+
+---
+
 ## `E8` Baseline Labeling Correction & `E8P-65536` Reproduction (`arXiv:2610.15384`)
 - Earlier drafts referred to our `E8/4E8` (`k2`) and `E8/8E8` (`k3`) Voronoi baselines as `E8 (arXiv:2610.15384)`.
 - Implemented the exact 65,536-codeword `E8P`-style norm-ordered spherical codebook (`gpu_e8p_65536_k2v2_eval.py`, commit `78b97bb`, exact `O(256)` prototype search verified `max_err = 0.0` vs. brute-force 65,536): achieved **`10.47 dB`** 128D Gaussian SQNR (matching `arXiv:2610.15384`'s reported `10.47 dB`) and **`24.949` PPL** at `k2v2` (`N=48`, FP16 norms), beating `E8/4E8` Voronoi (`28.300`, `47/48`), `TQ` (`30.475`, `47/48`), and `BW16/4BW16` Voronoi (`33.120`, `45/48`; `BW16` wins `3/48`, `log-PPL +0.2197, t=+4.92, p<1e-4`).
