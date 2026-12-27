@@ -2,7 +2,7 @@
 
 An exact, bit-packable **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattice codec for low-bit online LLM KV-cache compression, benchmarked honestly against `KIVI`, `TurboQuant` (ICLR 2026), and 8D `E8` (`arXiv:2610.15384`) on an **NVIDIA Tesla T4 (15 GB VRAM, PyTorch 2.14.1+cu130, Triton 3.8.0)** using real **`Salesforce/wikitext` (`wikitext-2-raw-v1`, test split)**.
 
-> **Headline verdict:** $BW_{16}$ packs exactly and improves simulated K SNR over $E_8$, but this did not translate into a packed perplexity advantage across 10 slices.
+> **Headline verdict:** Packed $E_8$ had lower mean perplexity than every packed $BW_{16}$ configuration, though these paired differences were not clearly distinguishable from zero over 10 slices ($t \approx 1.13$–$1.77$, $df=9$). $BW_{16}$ showed no packed advantage.
 
 ---
 
@@ -29,19 +29,19 @@ An exact, bit-packable **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattic
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `FP16 Baseline` | 13.41 | 16.36 | 16.40 | 11.29 | 13.42 | 7.28 | 7.77 | 10.36 | 14.88 | 12.06 | 12.324 ± 3.049 | 12.039 |
 | `TQ k2v2` (`9.37`) | 33.93 | 39.29 | 38.50 | 27.22 | 34.75 | 20.54 | 17.48 | 24.07 | 32.65 | 26.97 | 29.541 ± 7.068 | 29.194 |
-| `E8 sim` (`11.0`, `10.51`) | 28.51 | 31.57 | 30.13 | 20.87 | 26.82 | 15.24 | 14.79 | 19.45 | **27.14** | 22.64 | **23.716 ± 5.710** | 23.336 |
-| `E8 biased` (`11.0`, `9.83`) | **30.98** | 35.35 | 39.01 | **24.64** | 29.93 | 17.40 | **16.92** | 22.03 | **31.81** | 26.64 | **27.472 ± 6.953** | **26.989** |
-| `E8 alt` (`11.0`, `9.82`) | 33.15 | 35.22 | 38.98 | 25.89 | **29.74** | 18.41 | 17.24 | **21.96** | 32.42 | 26.40 | 27.943 ± 6.876 | 27.443 |
-| `BW16 sim` (`19.03`, `10.94`) | **27.33** | **30.76** | 31.63 | **20.30** | **25.68** | **14.42** | 16.58 | **18.99** | 44.50 | **22.23** | 25.243 ± 8.433 | **23.102** |
-| `BW16 biased` (`18.0`, `10.41`) | 32.10 | **33.79** | 38.33 | 27.36 | 30.11 | 16.90 | 16.85 | 23.32 | 45.83 | 33.35 | 29.794 ± 8.634 | 28.012 |
+| `E8 sim` (`11.0`, `10.51`) | 28.51 | 31.57 | 30.13 | 20.87 | 26.82 | 15.24 | **14.79** | 19.45 | **27.14** | 22.64 | **23.716 ± 5.710** | 23.336 |
+| `E8 biased` (`11.0`, `9.83`) | **30.98** | 35.35 | 39.01 | **24.64** | 29.93 | 17.40 | 16.92 | 22.03 | **31.81** | 26.64 | **27.472 ± 6.953** | **26.989** |
+| `E8 alt` (`11.0`, `9.82`) | 33.15 | 35.22 | 38.98 | 25.89 | **29.74** | 18.41 | 17.24 | 21.96 | 32.42 | 26.40 | 27.943 ± 6.876 | 27.443 |
+| `BW16 sim` (`19.03`, `10.94`) | **27.33** | **30.76** | **31.63** | **20.30** | **25.68** | **14.42** | 16.58 | **18.99** | 44.50 | **22.23** | 25.243 ± 8.433 | **23.102** |
+| `BW16 biased` (`18.0`, `10.41`) | 32.10 | 33.79 | 38.33 | 27.36 | 30.11 | 16.90 | **16.85** | 23.32 | 45.83 | 33.35 | 29.794 ± 8.634 | 28.012 |
 | `BW16 alt` (`18.0`, `10.40`) | 32.20 | 33.89 | 36.13 | 27.12 | 36.39 | 18.33 | 22.01 | 33.72 | 59.17 | 29.76 | 32.871 ± 10.436 | 29.950 |
-| `BW16 biased` (`19.03`, `10.40`) | 43.89 | 32.51 | 38.53 | 25.59 | 36.66 | **16.21** | 35.97 | 20.70 | 62.74 | **23.00** | 33.581 ± 12.809 | 30.340 |
+| `BW16 biased` (`19.03`, `10.40`) | 43.89 | **32.51** | 38.53 | 25.59 | 36.66 | **16.21** | 35.97 | **20.70** | 62.74 | **23.00** | 33.581 ± 12.809 | 30.340 |
 | `BW16 alt` (`19.03`, `10.40`) | 32.47 | 35.94 | **34.18** | 27.44 | 29.87 | 16.93 | 25.05 | 22.14 | 59.66 | 27.98 | 31.166 ± 10.922 | 28.000 |
 
-**Key paired findings (A − B; negative = A lower PPL):**
-- **`E8` vs `TQ`:** `E8 biased − TQ = -2.069 ± 1.635` (**`9/10`** wins); `E8 alt − TQ = -1.599 ± 1.677` (**`9/10`**).
-- **`BW16` vs `E8` (packed):** `BW16` loses mean PPL on all 4 packed configs (`+2.32` to `+4.93`, `3–4/10` wins) and still trails **without S9** (`+1.02` biased `18.0`, `+2.51` alt `18.0`).
-- **Like-for-like packing cost (same `alpha`):** `BW16 alt (19.03) − sim (19.03) = +5.923 ± 3.581` (`0/10`); `biased (19.03) − sim (19.03) = +8.338 ± 7.026` (`0/10`).
+**Key paired findings (A − B; negative = A lower PPL; `±` = population SD `ddof=0`; `t` uses sample SD `df=9`, crit `≈2.26`):**
+- **`E8` vs `TQ`:** `E8 biased − TQ = -2.069 ± 1.635` (**`t=-3.80`**, **`9/10`** wins); `E8 alt − TQ = -1.599 ± 1.677` (**`t=-2.86`**, **`9/10`**).
+- **`BW16` vs `E8` (packed):** `BW16` loses mean PPL on all 4 packed configs (**`+2.32` to `+6.11`**, `3–5/10` wins; `t = +1.13` to `+1.77`, not clearly distinguishable from zero) and still trails **without S9** (`+1.02` biased `18.0`, `+2.51` alt `18.0`, `+3.35` biased `19.03`, `+0.56` alt `19.03`).
+- **Simulated-to-packed gap (same `alpha`; mixes packing, dither, and pullback `0.88×`/12 vs `0.92×`/14):** `BW16 alt (19.03) − sim (19.03) = +5.923 ± 3.581` (`0/10`); `biased (19.03) − sim (19.03) = +8.338 ± 7.026` (`0/10`).
 - **Alternating dither:** Reduces 16D block mean bias `3.3×` (`0.001016 → 0.000312`) at unchanged SNR (`10.39 dB`), **but does not consistently improve perplexity across slices**.
 - **`alpha` sensitivity:** Biased `BW16` on S1 shifts from `43.89` (`19.03`) to `32.10` (`18.0`) while Gaussian SNR barely moves (`10.40` vs `10.41 dB`).
 

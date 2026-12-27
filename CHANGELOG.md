@@ -31,3 +31,10 @@ This file records internal benchmark labels, measurement corrections, and debugg
 - **Normalized second moments (`gpu_packed_vs_sim_multislice.py`, `8197cfa`):** Updated earlier draft values (`0.07156` / `0.06833`) to T4-logged `G(E8) = 0.07173` (theory `0.07168`) and `G(BW16) = 0.06840` (theory `0.06830`).
 - **Voronoi boundary tie rate:** Updated earlier `15.28%` to T4-logged `16.18%` for `BW16` (`15.09%` for `E8`).
 - **Dither mean-bias reduction:** Updated earlier `"nearly 4×"` (`0.00110 → 0.000295`) to T4-logged **`3.3×`** (`0.001016 → 0.000312` at unchanged `10.39 dB` SNR).
+
+---
+
+## Legacy Single-Shell `E8` Diagnosis (`gpu_turboquant_vs_e8.py`)
+Moved out of `paper/main.tex` to keep the main paper focused on `BW16`:
+- Benchmarking the repository's earlier single-shell `E8` prototype (`V11`) against `TurboQuant` on `Qwen2.5-1.5B` showed single-shell `E8` lagged by `4–9.5 dB` on Gaussian data (`10.77` vs. `14.69 dB` at `~3 bpd`) because each stage paid `log2(240)/8 ≈ 0.988 bpd` plus per-chunk scalar norms.
+- Controlled ablation also exposed a double-divide bug in `V11Engine` (fixed in commit `1588d33`) that accidentally dampened Layer 0's `321.25` key outliers and dropped perplexity from `3,519.151 → 41.035` (`TurboQuant-4b`) and `17,824.780 → 44.676` (`E8-V12-4.25b`).
