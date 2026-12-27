@@ -11,8 +11,8 @@ An exact, bit-packable **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattic
 | **Bit-exact `uint32` bijection** (`100,000` random 16D blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
 | **Exact KV-cache size** (`Qwen2.5-1.5B`, `65,536` tokens, Layer 0 FP16) | `1,792.00 MiB` → **`293.50 MiB`** (**`6.11×`**, `1,498.50 MiB` saved, `2.621 bpd`) |
 | **Single quantized layer** (`2.125 bpd` vs `16.0 bpd` FP16) | `1,024.0 KB` → **`136.0 KB`** (**`7.53×`**) |
-| **Triton fused `q_bw16` vs our eager PyTorch ref** | **`157.9×` faster** (`2.552 µs` → `0.016 µs / 128D vec`) |
-| **Triton fused `unpack + decode`** | **`0.020 µs / 128D vec`** (`0.322 ms` for `16,384` vectors) |
+| **Triton fused `q_bw16` vs our eager PyTorch ref** | **`~158×` faster** (`157.9×`, `159.2×`; `0.016 µs / 128D vec`) |
+| **Triton fused `unpack + decode`** | **`0.019–0.020 µs / 128D vec`** |
 | **End-to-end `BW16-2b` encode (Triton + rot + norm)** | **`0.352 µs / 128D vec`** *(vs `0.028 µs` PyTorch `TurboQuant-2b` — `~12.6×` slower)* |
 
 *(Correction note: an earlier run printed `1,816.80 MB` / `6.19×` because `~24.8 MiB` of pre-existing tensors were not subtracted from the FP16 baseline; fixed in [`benchmarks/gpu_step1_uint32_vram_proof.py`](benchmarks/gpu_step1_uint32_vram_proof.py).)*
@@ -25,9 +25,10 @@ An exact, bit-packable **16-dimensional Barnes-Wall ($BW_{16}$)** Voronoi lattic
 Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_multimodel_niah.py) across `seeds = [42, 123, 999]` (un-dithered Voronoi simulation).
 
 **Honest summary:**
-- **vs `KIVI` (`+0.250 bpd` metadata):** `KIVI` achieves **higher K SNR and lower KL in all `6/6` rows**; `BW16` achieves lower PPL in all `6/6` rows.
+- **vs `KIVI` (`+0.250 bpd` metadata):** `KIVI` achieves **higher K SNR in `6/6` rows and lower KL in `5/6` rows** (`BW16` is lower on `TinyLlama k2v2`: `0.1320` vs `0.1404`); `BW16` achieves lower PPL in all `6/6` rows.
 - **vs `TurboQuant`:** `BW16` wins K SNR, KL, and PPL in all `6/6` rows.
 - **vs `E8` (`arXiv:2610.15384`):** `BW16` wins K SNR (`+0.27` to `+0.55 dB`) and KL in all `6/6` rows, and is a **`3–3` split on PPL**.
+- **`Q bpd` by `head_dim`:** `2.125`/`2.625` on `Qwen2.5-1.5B` (`d=128`), `2.250`/`2.750` on `SmolLM2`/`TinyLlama` (`d=64`) due to `16/d` FP16 norm cost. All results reproduce from commit `b0d4279`.
 - **`k3v2` vs `k2v2`:** `k3v2` is the practical operating point (`100%` NIAH); `k2v2` severely degrades PPL (`13.409 → 32.670` packed on Qwen2.5-1.5B).
 
 | Model (`head_dim`, FP16 PPL) | Metric | `KIVI` (1 run, +0.250 bpd) | `TurboQuant` | `E8` (`arXiv:2610.15384`) | **`BW16`** |
@@ -42,7 +43,7 @@ Measured in [`benchmarks/gpu_step2_multimodel_niah.py`](benchmarks/gpu_step2_mul
 | | `k2v2` PPL | 29.121 | 32.658±1.727 | 22.886±0.836 | **21.246±0.377** |
 | **TinyLlama-1.1B** (`64`, `10.804`) | `k3v2` K SNR / KL | **19.50 / 0.0224** | 14.74±0.06 / 0.0472 | 15.88±0.04 / 0.0361 | 16.42±0.02 / 0.0316 |
 | | `k3v2` PPL | 12.114 | 12.775±0.116 | **11.915±0.076** | 11.966±0.110 |
-| | `k2v2` K SNR / KL | **12.04 / 0.1404** | 9.40±0.03 / 0.1902 | 10.61±0.01 / 0.1389 | 10.90±0.01 / 0.1320 |
+| | `k2v2` K SNR / KL | **12.04** / 0.1404 | 9.40±0.03 / 0.1902 | 10.61±0.01 / 0.1389 | 10.90±0.01 / **0.1320** |
 | | `k2v2` PPL | 16.718 | 23.097±1.424 | 16.021±0.166 | **15.439±0.042** |
 
 - **Needle-in-a-Haystack (`Qwen2.5-1.5B`, ~2K tokens, 10 trials, 1 seed — too few to rank):**
