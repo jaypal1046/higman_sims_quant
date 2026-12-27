@@ -304,6 +304,46 @@ def main():
         ("BW16-sph k2v2 (R2<=52, oracle*)", bw_s2_k, bw_s2_v),
         ("BW16-sph k3v2 (R2<=212/52, oracle*)", bw_s3_k, bw_s2_v),
     ]
+    # Also evaluate BW16/8BW16 alt k3v2 & E8P-65536 k2v2 directly when prior JSONs are absent (fresh VM)
+    need_bw_k3 = not os.path.exists("packed_nslice_k2k3_results.json")
+    need_e8p_k2 = not os.path.exists("e8p_65536_k2v2_results.json")
+    if need_bw_k3:
+        from collections import namedtuple
+        def _make_dither_alt(dim, n_blk, dev):
+            primes = (2,3,5,7,11,13,17,19) if dim == 8 else (2,3,5,7,11,13,17,19,23,29,31,37,41,43,47,53)
+            base = torch.tensor([math.sqrt(p)*1e-3 for p in primes], dtype=torch.float32, device=dev).unsqueeze(0)
+            return torch.where((torch.arange(n_blk, device=dev) & 1) == 0, 1.0, -1.0).unsqueeze(1) * base
+        class _BWVoronoi:
+            def __init__(self, bits, seed, alpha):
+                self.dim, self.m, self.inv_m, self.alpha = 128, float(1 << bits), 1.0 / (1 << bits), alpha
+                self.Pi = random_orthogonal(128, seed, DEVICE); self.PiT = self.Pi.T.contiguous()
+                gs = torch.Generator(device=DEVICE).manual_seed(999)
+                X = torch.randn(512, 128, generator=gs, device=DEVICE)
+                X = X / torch.linalg.norm(X, dim=-1, keepdim=True).clamp_min(1e-12)
+                sub = (X @ self.PiT).reshape(-1, 16)[:4096]
+                zh = self._q(sub) / self.alpha
+                self.wiener = float((sub * zh).sum() / (zh.pow(2).sum() + 1e-12))
+            def _q(self, blk):
+                eps = _make_dither_alt(16, blk.shape[0], blk.device)
+                z = q_bw16(blk * self.alpha, rm)
+                ok = q_bw16(z * self.inv_m + eps, rm).pow(2).sum(dim=-1) < 1e-6
+                cs = self.alpha
+                for _ in range(14):
+                    if ok.all(): break
+                    bad = ~ok; cs *= 0.92
+                    zb = q_bw16(blk[bad] * cs, rm)
+                    z = z.clone(); z[bad] = zb
+                    ok = ok.clone(); ok[bad] = q_bw16(zb * self.inv_m + eps[bad], rm).pow(2).sum(dim=-1) < 1e-6
+                if not ok.all(): z[~ok] = 0.0
+                return z - self.m * q_bw16(z * self.inv_m + eps, rm)
+            def round_trip(self, X):
+                Xf = X.float(); nrm = torch.linalg.norm(Xf, dim=-1, keepdim=True)
+                rot = (Xf / nrm.clamp_min(1e-12)) @ self.PiT
+                return ((self._q(rot.reshape(-1, 16)) * (self.wiener / self.alpha)).reshape(-1, 128) @ self.Pi) * nrm.to(torch.float16).float()
+        configs.append(("BW16/8BW16 alt k3v2 (voronoi)", _BWVoronoi(3, 42, 34.0), _BWVoronoi(2, 43, 18.0)))
+    if need_e8p_k2:
+        configs.append(("E8P-65536 k2v2 (FP16n)", E8P65536Fast(128, abs256, an2, 42, alpha=11.75), e8p_v))
+
     results = {}
     for nm, kq, vq in configs:
         ts = time.time()
@@ -312,23 +352,26 @@ def main():
         arr = np.array(vals)
         print(f"  {nm:<36} | {arr.mean():7.3f} +- {arr.std(ddof=1):6.3f} | med {np.median(arr):5.2f} | min {arr.min():5.2f} | max {arr.max():6.2f} | {time.time()-ts:5.1f}s", flush=True)
 
-    # Load saved N=48 baselines for paired comparisons
+    # Always run paired comparisons using local results or saved JSONs
     paired = {}
-    if os.path.exists("packed_nslice_k2k3_results.json") and os.path.exists("e8p_65536_k2v2_results.json"):
-        prev = json.load(open("packed_nslice_k2k3_results.json"))["results"]
-        ep = json.load(open("e8p_65536_k2v2_results.json"))["results"]
-        rng = np.random.default_rng(0)
-        print("\n  PAIRED COMPARISONS (N=48, Qwen2.5-1.5B, seed=42; negative = first method lower):")
-        comps = [
-            ("BW16/8BW16 k3v2", prev["BW16 alt k3v2"], "E8-sph3b+E8P k3v2", results["E8-sph-3b K + E8P-65536 V (k3v2)"]),
-            ("BW16-sph k3v2", results["BW16-sph k3v2 (R2<=212/52, oracle*)"], "E8-sph3b+E8P k3v2", results["E8-sph-3b K + E8P-65536 V (k3v2)"]),
-            ("BW16-sph k3v2", results["BW16-sph k3v2 (R2<=212/52, oracle*)"], "BW16/8BW16 k3v2", prev["BW16 alt k3v2"]),
-            ("BW16-sph k2v2", results["BW16-sph k2v2 (R2<=52, oracle*)"], "E8P-65536 k2v2", ep["E8P-65536 k2v2 (FP16 norm)"]),
-            ("BW16-sph k2v2", results["BW16-sph k2v2 (R2<=52, oracle*)"], "BW16/4BW16 k2v2", prev["BW16 alt k2v2"]),
-            ("E8-sph3b+E8P k3v2", results["E8-sph-3b K + E8P-65536 V (k3v2)"], "E8/8E8 Voronoi k3v2", prev["E8 alt k3v2"]),
-        ]
-        for an, av, bn, bv in comps:
-            paired[f"{an} - {bn}"] = paired_report(f"{an} - {bn}", np.array(av), np.array(bv), rng)
+    bw_k3 = results.get("BW16/8BW16 alt k3v2 (voronoi)") or (json.load(open("packed_nslice_k2k3_results.json"))["results"]["BW16 alt k3v2"] if os.path.exists("packed_nslice_k2k3_results.json") else None)
+    e8p_k2 = results.get("E8P-65536 k2v2 (FP16n)") or (json.load(open("e8p_65536_k2v2_results.json"))["results"]["E8P-65536 k2v2 (FP16 norm)"] if os.path.exists("e8p_65536_k2v2_results.json") else None)
+    bw_k2 = json.load(open("packed_nslice_k2k3_results.json"))["results"]["BW16 alt k2v2"] if os.path.exists("packed_nslice_k2k3_results.json") else None
+    e8_k3 = json.load(open("packed_nslice_k2k3_results.json"))["results"]["E8 alt k3v2"] if os.path.exists("packed_nslice_k2k3_results.json") else None
+
+    rng = np.random.default_rng(0)
+    print("\n  PAIRED COMPARISONS (N=48, Qwen2.5-1.5B, seed=42; negative = first method lower):")
+    comps = [
+        ("BW16/8BW16 k3v2", bw_k3, "E8-sph3b+E8P k3v2", results["E8-sph-3b K + E8P-65536 V (k3v2)"]),
+        ("BW16-sph k3v2", results["BW16-sph k3v2 (R2<=212/52, oracle*)"], "E8-sph3b+E8P k3v2", results["E8-sph-3b K + E8P-65536 V (k3v2)"]),
+        ("BW16-sph k3v2", results["BW16-sph k3v2 (R2<=212/52, oracle*)"], "BW16/8BW16 k3v2", bw_k3),
+        ("BW16-sph k2v2", results["BW16-sph k2v2 (R2<=52, oracle*)"], "E8P-65536 k2v2", e8p_k2),
+        ("BW16-sph k2v2", results["BW16-sph k2v2 (R2<=52, oracle*)"], "BW16/4BW16 k2v2", bw_k2),
+        ("E8-sph3b+E8P k3v2", results["E8-sph-3b K + E8P-65536 V (k3v2)"], "E8/8E8 Voronoi k3v2", e8_k3),
+    ]
+    for an, av, bn, bv in comps:
+        if av is None or bv is None: continue
+        paired[f"{an} - {bn}"] = paired_report(f"{an} - {bn}", np.array(av), np.array(bv), rng)
 
     out_path = "spherical_shell_k2k3_results.json"
     with open(out_path, "w") as f:
