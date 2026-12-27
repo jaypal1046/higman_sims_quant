@@ -4,10 +4,10 @@ This file records internal benchmark labels, measurement corrections, and debugg
 
 ---
 
-## `E8` Baseline Labeling Correction (`arXiv:2610.15384`)
+## `E8` Baseline Labeling Correction & `E8P-65536` Reproduction (`arXiv:2610.15384`)
 - Earlier drafts referred to our `E8/4E8` (`k2`) and `E8/8E8` (`k3`) Voronoi baselines as `E8 (arXiv:2610.15384)`.
-- Nedelkoski et al. (`arXiv:2610.15384`) use a fixed 65,536-codeword norm-ordered `E8`-derived codebook (all points up to norm 10 + part of norm-12 shell, two `±0.25` shifted branches), `k2v2` only, reporting `10.47 dB` SQNR on 128D Gaussian vectors (vs. `9.82 dB` for our packed `E8/4E8` and `10.40 dB` for our packed `BW16/4BW16`).
-- All current documents now label ours explicitly as **our `E8/4E8` and `E8/8E8` Voronoi baselines**, and add paired `log-PPL` `t`-tests and 10,000-resample bootstrap CIs (where `BW16 k2v2` vs. `E8/4E8` becomes significantly worse: `log-PPL +0.0960`, `t=+2.24`, `p=0.0302`, boot95 `[+0.0249, +0.1892]`).
+- Implemented the exact 65,536-codeword `E8P`-style norm-ordered spherical codebook (`gpu_e8p_65536_k2v2_eval.py`, commit `78b97bb`, exact `O(256)` prototype search verified `max_err = 0.0` vs. brute-force 65,536): achieved **`10.47 dB`** 128D Gaussian SQNR (matching `arXiv:2610.15384`'s reported `10.47 dB`) and **`24.949` PPL** at `k2v2` (`N=48`, FP16 norms), beating `E8/4E8` Voronoi (`28.300`, `47/48`), `TQ` (`30.475`, `47/48`), and `BW16/4BW16` Voronoi (`33.120`, `45/48`; `BW16` wins `3/48`, `log-PPL +0.2197, t=+4.92, p<1e-4`).
+- All current documents now distinguish `E8P-65536` from **our `E8/4E8` and `E8/8E8` Voronoi baselines**, and include paired `log-PPL` `t`-tests + 10,000-resample bootstrap CIs.
 - Also retired stale `paper/research_paper.md` (replaced with a pointer to `paper/main.tex`).
 
 ---

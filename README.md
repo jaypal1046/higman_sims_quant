@@ -2,7 +2,7 @@
 
 Exact, bit-packable **16-dimensional Barnes–Wall ($BW_{16}$)** Voronoi lattice codecs for low-bit online LLM KV-cache compression (`k2v2` and `k3v2`), benchmarked honestly against `KIVI`, `TurboQuant` (ICLR 2026), and **our own `E8/4E8` and `E8/8E8` Voronoi baselines** *(not Nedelkoski et al.'s `arXiv:2610.15384` 65,536-codeword norm-ordered codebook, which is `k2v2`-only and reports `10.47 dB` SQNR at 2 bits on 128D Gaussian vectors vs. `9.82 dB` for our packed `E8/4E8` and `10.40 dB` for our packed `BW16/4BW16`; setups may differ)* on an **NVIDIA Tesla T4 (15 GB VRAM, PyTorch 2.14.1+cu130, Triton 3.8.0)** using the full **`Salesforce/wikitext` (`wikitext-2-raw-v1`, test split)**.
 
-> **Headline verdict:** **$BW_{16}$ did not help at 2-bit keys, but usually helped at 3-bit keys vs. our own `E8/8E8` Voronoi baseline and `TurboQuant`.** At `k2v2`, packed $BW_{16}$ suffers tail spikes (up to `136.46` PPL) and is **significantly worse** than our `E8/4E8` baseline on `log-PPL` (`+0.0960`, `t=+2.24`, `p=0.0302`, boot95 `[+0.0249, +0.1892]`; raw PPL `+4.820`, `t=+1.92`, `p=0.0607`, boot95 `[+1.09, +10.44]`, `24/48` wins). At packed `k3v2`, $BW_{16}/8BW_{16}$ beats both our `E8/8E8` baseline and `TurboQuant` in **4 of 5 runs** reported separately (`p ≤ 0.0014`, raw PPL and `log-PPL`), with no clear difference on the fifth (`Qwen2.5-1.5B` seed `999`). Limited to WikiText-2, 1.1B–1.7B models, 512-token chunks, and no fused attention scorer.
+> **Headline verdict:** At **`k2v2` (`2.125 bpd`)**, the **65,536-codeword `E8P`-style spherical codebook (`10.47 dB`, matching `arXiv:2610.15384`)** decisively beats every Voronoi shaping codec on `N=48`: **`24.949` vs `28.300` (`E8/4E8`, `47/48`) and `33.120` (`BW16/4BW16`, `BW16` wins `3/48`, `log-PPL +0.2197, t=+4.92, p<1e-4`)**. At packed **`k3v2`**, `BW16/8BW16` beats both our own `E8/8E8` Voronoi baseline and `TurboQuant` in **4 of 5 runs** reported separately (`p ≤ 0.0014`), with no clear difference on `Qwen2.5-1.5B` seed `999`. (A spherical-shell 3-bit `E8` baseline has not yet been tested.)
 
 ---
 
@@ -29,14 +29,19 @@ Matched pullback (`0.92×14`), real FP16 norms, Layer 0 FP16, `seed=42` (`benchm
 | `FP16` | `12.816 ± 3.800` | `12.66` | `6.71` | `23.79` |
 | `TQ k2v2` (`9.37 dB`) | `30.475 ± 11.213` | `29.81` | `14.42` | `64.64` |
 | `E8/4E8 alt k2v2` (`11.00`, `1.00790`, `9.82 dB`) | **`28.300 ± 9.962`** | **`28.18`** | `13.29` | **`60.31`** |
-| `BW16/4BW16 alt k2v2` (`18.00`, `0.98525`, `10.40 dB`) | `33.120 ± 20.544` | `29.54` | **`13.20`** | `136.46` |
+| `BW16/4BW16 alt k2v2` (`18.00`, `0.98525`, `10.40 dB`) | `33.120 ± 20.544` | `29.54` | `13.20` | `136.46` |
+| **`E8P-65536 k2v2` (FP16n, `11.75`, `10.47 dB`)** | **`24.949 ± 8.528`** | **`25.16`** | **`12.29`** | **`48.08`** |
+| `E8P-65536 k2v2` (FP32n, `11.75`, `10.47 dB`) | `24.964 ± 8.557` | `25.02` | `12.39` | `49.70` |
 | `TQ k3v2` (`14.71 dB`) | `17.192 ± 5.220` | `16.99` | `8.79` | `32.37` |
 | `E8/8E8 alt k3v2` (`20.00`, `1.00259`, `15.51 dB`) | `16.985 ± 5.130` | `16.51` | `8.71` | `30.51` |
 | **`BW16/8BW16 alt k3v2`** (`34.00`, `1.00033`, `16.06 dB`) | **`16.171 ± 4.859`** | **`15.88`** | **`8.28`** | **`28.70`** |
 
-- **`k2v2` paired (`df=47`, 10k bootstrap):**
-  - `E8/4E8 - TQ`: PPL `-2.175` (`t=-6.28, p<1e-4`, boot95 `[-2.85, -1.53]`); `log-PPL`: **`-0.0686`** (`t=-7.32, p<1e-4`, boot95 `[-0.0860, -0.0504]`, `42/48`).
-  - `BW16 - E8/4E8`: PPL `+4.820` (`t=+1.92, p=0.0607`, boot95 **`[+1.09, +10.44]`**); `log-PPL`: **`+0.0960`** (`t=+2.24, p=0.0302`, boot95 **`[+0.0249, +0.1892]`**, `24/48`; max spike `S13: 136.46`).
+- **`k2v2` paired (`df=47`, 10k bootstrap; `78b97bb` for `E8P-65536`):**
+  - `E8P-65536 - TQ`: PPL `-5.526` (`t=-11.69, p<1e-4`, boot95 `[-6.49, -4.64]`); `log-PPL`: **`-0.1922`** (`t=-20.02, p<1e-4`, boot95 `[-0.2107, -0.1732]`, **`47/48`**).
+  - `E8P-65536 - E8/4E8`: PPL `-3.351` (`t=-8.62, p<1e-4`, boot95 `[-4.16, -2.63]`); `log-PPL`: **`-0.1237`** (`t=-11.13, p<1e-4`, boot95 `[-0.1449, -0.1016]`, **`47/48`**).
+  - `BW16 - E8P-65536`: PPL **`+8.171`** (`t=+3.15, p=0.0029`, boot95 `[+4.19, +14.00]`); `log-PPL`: **`+0.2197`** (`t=+4.92, p<1e-4`, boot95 **`[+0.1454, +0.3174]`**, `BW16` wins **`3/48`**).
+  - `E8/4E8 - TQ`: PPL `-2.175` (`t=-6.28, p<1e-4`, boot95 `[-2.85, -1.53]`); `log-PPL`: `-0.0686` (`t=-7.32, p<1e-4`, `42/48`).
+  - `BW16 - E8/4E8`: PPL `+4.820` (`t=+1.92, p=0.0607`, boot95 `[+1.09, +10.44]`); `log-PPL`: `+0.0960` (`t=+2.24, p=0.0302`, boot95 `[+0.0249, +0.1892]`, `24/48`; max spike `S13: 136.46`).
 - **`k3v2` paired (`df=47`, 10k bootstrap):**
   - `BW16 - TQ`: PPL `-1.021` (`t=-10.26, p<1e-4`, boot95 `[-1.23, -0.84]`); `log-PPL`: **`-0.0605`** (`t=-12.24, p<1e-4`, boot95 `[-0.0702, -0.0511]`, `46/48`).
   - `BW16 - E8/8E8`: PPL `-0.815` (`t=-4.54, p<1e-4`, boot95 `[-1.21, -0.52]`); `log-PPL`: **`-0.0487`** (`t=-5.17, p<1e-4`, boot95 `[-0.0687, -0.0323]`, `39/48`).
@@ -91,6 +96,7 @@ benchmarks/
 ├── gpu_packed_10slice_paired.py            # Archived 10-slice locked-alpha k2v2 run
 ├── gpu_diag_s9_matched.py                  # Matched pullback + collision + S9 L1 attribution
 ├── gpu_packed_nslice_k2k3.py               # N=48 paired k2v2 & k3v2 benchmark (fixed in advance)
+├── gpu_e8p_65536_k2v2_eval.py              # Exact 65,536-codeword E8P-style k2v2 baseline (10.47 dB)
 └── gpu_step4_k3_packer_and_multiseed.py    # 48-bit BW16/8BW16 packer, k3v2 VRAM, multi-seed/d=64 k3v2
 ```
 
