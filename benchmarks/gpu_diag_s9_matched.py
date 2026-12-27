@@ -98,7 +98,7 @@ def _rm_from_pivots(v_mod2: torch.Tensor, bits_mat: torch.Tensor) -> Tuple[torch
     m_idx = m1 | (m2 << 1) | (m3 << 2) | (m4 << 3)
     c_idx = (a0 << 4) | m_idx
     m_vec = torch.stack([m1, m2, m3, m4], dim=1)
-    c = (a0.unsqueeze(1) + m_vec @ bits_mat.T) & 1
+    c = (a0.unsqueeze(1) + torch.round(m_vec.float() @ bits_mat.float().T).to(torch.int64)) & 1
     return c_idx, c
 
 
@@ -336,7 +336,11 @@ def main():
     }
 
     # --- PART 1: Matched pullback schedule comparison on S1, S7, S9 ---
-    print("[PART 1] MATCHED PULLBACK SCHEDULE (0.88x12 vs 0.92x14) ON S1, S7, S9")
+    import sys
+    skip_p1 = "--skip-part1" in sys.argv
+    part1_results = {}
+    if not skip_p1:
+        print("[PART 1] MATCHED PULLBACK SCHEDULE (0.88x12 vs 0.92x14) ON S1, S7, S9")
     configs = [
         ("FP16", None, None),
         ("TQ k2v2", TQ2FP16Norm(128, 42), TQ2FP16Norm(128, 43)),
@@ -360,26 +364,27 @@ def main():
     g_s = torch.Generator(device=DEVICE).manual_seed(777)
     Xs = torch.randn(4096, 128, generator=g_s, device=DEVICE)
     part1_results = {}
-    print(f"  {'Method':<27} | {'w_K':>6} | {'GSNR':>5} | {'S1':>6} | {'S7':>6} | {'S9':>6} | S9 chunks [c0,c1,c2,c3]")
-    print("  " + "-" * 102)
-    for nm, kq, vq in configs:
-        if kq is None:
-            w_s, g_snr = "  -   ", "  -  "
-        elif isinstance(kq, DiagLatticeK2):
-            _, st = kq.round_trip(Xs, return_stats=True)
-            w_s, g_snr = f"{kq.wiener:6.4f}", f"{st['snr_db']:5.2f}"
-        else:
-            w_s, g_snr = " LM   ", f"{snr_db(Xs, kq.round_trip(Xs)):5.2f}"
-        row = {}
-        chunks_s9 = []
-        for sname, sids in target_slices.items():
-            ppl, ch, _ = eval_chunks(model, sids, kq, vq)
-            row[sname] = {"ppl": ppl, "chunks": ch}
-            if sname == "S9":
-                chunks_s9 = ch
-        part1_results[nm] = row
-        c_str = "[" + ", ".join(f"{v:5.1f}" for v in chunks_s9) + "]"
-        print(f"  {nm:<27} | {w_s} | {g_snr} | {row['S1']['ppl']:6.2f} | {row['S7']['ppl']:6.2f} | {row['S9']['ppl']:6.2f} | {c_str}", flush=True)
+    if not skip_p1:
+        print(f"  {'Method':<27} | {'w_K':>6} | {'GSNR':>5} | {'S1':>6} | {'S7':>6} | {'S9':>6} | S9 chunks [c0,c1,c2,c3]")
+        print("  " + "-" * 102)
+        for nm, kq, vq in configs:
+            if kq is None:
+                w_s, g_snr = "  -   ", "  -  "
+            elif isinstance(kq, DiagLatticeK2):
+                _, st = kq.round_trip(Xs, return_stats=True)
+                w_s, g_snr = f"{kq.wiener:6.4f}", f"{st['snr_db']:5.2f}"
+            else:
+                w_s, g_snr = " LM   ", f"{snr_db(Xs, kq.round_trip(Xs)):5.2f}"
+            row = {}
+            chunks_s9 = []
+            for sname, sids in target_slices.items():
+                ppl, ch, _ = eval_chunks(model, sids, kq, vq)
+                row[sname] = {"ppl": ppl, "chunks": ch}
+                if sname == "S9":
+                    chunks_s9 = ch
+            part1_results[nm] = row
+            c_str = "[" + ", ".join(f"{v:5.1f}" for v in chunks_s9) + "]"
+            print(f"  {nm:<27} | {w_s} | {g_snr} | {row['S1']['ppl']:6.2f} | {row['S7']['ppl']:6.2f} | {row['S9']['ppl']:6.2f} | {c_str}", flush=True)
 
     # --- PART 2: Per-layer diagnostics on S9 vs S1 ---
     print("\n[PART 2] PER-LAYER K/V DIAGNOSTICS ON S9 vs S1 (matched 0.92x14)")
@@ -390,6 +395,7 @@ def main():
         ("BW16 alt a=19.03 0.92x14", configs[15][1], configs[15][2]),
         ("BW16 bias a=18 0.92x14", configs[9][1], configs[9][2]),
         ("BW16 alt a=18 0.92x14", configs[11][1], configs[11][2]),
+        ("BW16 alt a=17 0.92x14", configs[12][1], configs[12][2]),
     ]
     part2_stats = {}
     for nm, kq, vq in diag_configs:
@@ -429,28 +435,30 @@ def main():
                 print("      Worst K SNR layers: " + ", ".join(f"L{i}:{d['k']['snr_db']:.2f}dB(ov={d['k']['init_ov']*100:.1f}%,zf={d['k']['zero_fb']*100:.2f}%,nmx={d['k']['norm_max']:.1f})" for i, d in worst_k))
                 print("      Worst V SNR layers: " + ", ".join(f"L{i}:{d['v']['snr_db']:.2f}dB(ov={d['v']['init_ov']*100:.1f}%,zf={d['v']['zero_fb']*100:.2f}%,nmx={d['v']['norm_max']:.1f})" for i, d in worst_v))
 
-    # --- PART 3: Single-layer attribution on S9 (Leave-One-Out & Quantize-One-Only) ---
-    print("\n[PART 3] S9 SINGLE-LAYER ATTRIBUTION (Leave-One-Layer-FP16 & Quantize-One-Layer-Only)")
+    # --- PART 3: Single-layer attribution on S9 chunk c0 (where the spike lives!) ---
+    print("\n[PART 3] S9 CHUNK c0 SINGLE-LAYER ATTRIBUTION (Leave-One-Layer-FP16 & Quantize-One-Layer-Only)")
     attr_results = {}
-    s9 = target_slices["S9"]
+    s9_c0 = target_slices["S9"][:, :512]
+    fp16_c0, _, _ = eval_chunks(model, s9_c0, None, None)
     for nm, kq, vq in [
         ("BW16 sim a=19.03 0.92x14", configs[8][1], configs[8][2]),
         ("BW16 alt a=19.03 0.92x14", configs[15][1], configs[15][2]),
+        ("BW16 alt a=18 0.92x14", configs[11][1], configs[11][2]),
+        ("BW16 alt a=17 0.92x14", configs[12][1], configs[12][2]),
         ("E8 sim a=11 0.92x14", configs[3][1], configs[3][2]),
     ]:
-        base_ppl = part1_results[nm]["S9"]["ppl"]
-        fp16_ppl = part1_results["FP16"]["S9"]["ppl"]
+        base_ppl, _, _ = eval_chunks(model, s9_c0, kq, vq)
         loo = []
         only = []
         for layer_i in range(1, 28):
-            p_loo, _, _ = eval_chunks(model, s9, kq, vq, skip_layers=(0, layer_i))
-            p_only, _, _ = eval_chunks(model, s9, kq, vq, skip_layers=(0,), only_layer=layer_i)
+            p_loo, _, _ = eval_chunks(model, s9_c0, kq, vq, skip_layers=(0, layer_i))
+            p_only, _, _ = eval_chunks(model, s9_c0, kq, vq, skip_layers=(0,), only_layer=layer_i)
             loo.append((layer_i, p_loo, p_loo - base_ppl))
-            only.append((layer_i, p_only, p_only - fp16_ppl))
+            only.append((layer_i, p_only, p_only - fp16_c0))
         top_loo = sorted(loo, key=lambda x: x[2])[:5]      # most negative = biggest drop when kept FP16
         top_only = sorted(only, key=lambda x: -x[2])[:5]   # most positive = biggest spike when quantized alone
-        attr_results[nm] = {"base_ppl": base_ppl, "loo": loo, "only": only}
-        print(f"\n  {nm} (all-Q S9 PPL={base_ppl:.2f}, FP16={fp16_ppl:.2f}):")
+        attr_results[nm] = {"base_c0_ppl": base_ppl, "fp16_c0_ppl": fp16_c0, "loo": loo, "only": only}
+        print(f"\n  {nm} (all-Q S9 c0 PPL={base_ppl:.2f}, FP16 c0={fp16_c0:.2f}):")
         print("    Biggest LOO drops (keep L_i FP16): " + ", ".join(f"L{i}:{p:.2f}({d:+.2f})" for i, p, d in top_loo))
         print("    Biggest Quant-1 spikes (only L_i): " + ", ".join(f"L{i}:{p:.2f}({d:+.2f})" for i, p, d in top_only))
 
