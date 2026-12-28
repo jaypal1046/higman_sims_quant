@@ -105,6 +105,18 @@ Tesla T4, `N=16,384 × 128D` vectors (`131,072` `BW16` blocks; FP16 size = `4.19
 
 ---
 
+## 5. Clean K-Only Factorial (`#14`) & L0/L1/Sink/Centering Ablation (`#19`, `gpu_step4_kv_factorial_and_l0l1.py`, `05ff061`)
+
+- **Fixed identical `E8P-65536` V (`N=48`, `Qwen2.5-1.5B`, `seed=42`, L0 FP16):**
+  - `TQ-3b K + E8P V`: `16.576` · `E8/8E8 K + E8P V`: `16.531` · `E8-sph-3b* K + E8P V`: `16.590` · **`BW16/8BW16 K + E8P V`: `16.178`** · **`BW16-sph-3b* K + E8P V`: `15.954`**.
+  - Key-only paired wins: `BW16/8BW16 - E8-sph-3b*` = **`-0.412 PPL, log-PPL -0.0237 (p=0.0098, 33/48)`**; `BW16-sph-3b* - E8-sph-3b*` = **`-0.636 PPL, log-PPL -0.0368 (p=0.0003, 37/48)`**; `BW16/8BW16 - E8/8E8` = **`-0.353 PPL (34/48)`**; `BW16/8BW16 - TQ-3b` = **`-0.398 PPL (43/48)`**. (Secondary `TQ-2b` V check `N=24`: `BW16` `16.550` vs `E8/8E8` `17.499`, **`21/24`**, `TQ-3b` `17.218`, **`22/24`**.)
+- **First-layer / sink / oracle centering (`N=24`, `S1..S24`):**
+  - `BW16 k2v2`: `all-28Q` **`25,206.5`** · `L0` `35.951` (max `136.46`) · **`L0+L1` `19.788` (max `27.15`, `24/24` wins)** · `L0+pos0` **`6,400.4`** (harmful!) · **`L0+centerK*` `16.806` (max `21.84`, `24/24` wins)**.
+  - `BW16 k3v2 s42`: `L0` `16.135` · **`L0+L1` `14.899` (`24/24`)** · `L0+pos0` **`171.968` (`0/24` wins, harmful!)** · **`L0+centerK*` `14.362` (`24/24`, only `+1.54` above FP16 `12.822`!)**.
+  - **`Qwen2.5-1.5B` `seed=999` (`k3v2`, L0+L1 FP16):** **`BW16` `14.811` vs `E8/8E8` `15.208` (`-0.397 PPL, t=-8.75, p<1e-4, log-PPL -0.0276, 24/24` wins!)** — making **`BW16` win 5 of 5 runs!**
+
+---
+
 ## Open Obstacles
 
 - **Asymmetric query scoring without a `2^32`/`2^48` LUT:** Unlike `E8` (`65,536`-entry LUT), `BW16` needs factored scoring or the `0.019–0.020 µs/vec` fused Triton decode cost.
@@ -130,6 +142,7 @@ benchmarks/
 ├── gpu_packed_10slice_paired.py            # Archived 10-slice locked-alpha k2v2 run
 ├── gpu_diag_s9_matched.py                  # Matched pullback + collision + S9 L1 attribution
 ├── gpu_diag_step3_16_17_18.py              # #18 clean k3v2 VRAM, #17 gap ablation, #16 L1/pos0 spikes
+├── gpu_step4_kv_factorial_and_l0l1.py      # #14 clean fixed-V K factorial & #19 L0/L1/sink/centerK*
 ├── gpu_packed_nslice_k2k3.py               # N=48 paired k2v2 & k3v2 benchmark (fixed in advance)
 ├── gpu_e8p_65536_k2v2_eval.py              # Post-hoc E8P-65536 reimplementation (10.47 dB, K&V)
 ├── gpu_spherical_shell_k2k3.py             # Post-hoc oracle* spherical E8 (R2<=44) & BW16 (R2<=52/212)
