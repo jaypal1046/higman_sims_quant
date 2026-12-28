@@ -12,13 +12,12 @@ Exact, bit-packable **16-dimensional Barnes–Wall ($BW_{16}$)** Voronoi lattice
 
 | Metric | Result |
 |---|---|
-| **32-bit `BW16/4·BW16` bijection** (`100,000` blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
-| **48-bit `BW16/8·BW16` bijection** (`uint32 + uint16`, `100,000` blocks) | `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact; `17,164/65,536` unique `hi16` in first 20k) |
+| **32-bit `BW16/4·BW16` bijection** (`BW16/4BW16` proof + `100,000` blocks) | Algebraically bijective; `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
+| **48-bit `BW16/8·BW16` bijection** (`uint32 + uint16`, proof + `100k` blocks + `50k` inverse) | Algebraically bijective; `max \|y_unpacked - y_true\| = 0.000000e+00` (`17,164/65,536` unique `hi16` in first 20k) |
 | **Exact `k2v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`293.50 MiB`** (**`6.11×`**, `2.621 bpd`, saved `1,498.50 MiB`; raw alloc matched) |
 | **Exact `k3v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`347.50 MiB`** (**`5.16×`**, `3.103 bpd`, saved `1,444.50 MiB`; raw T4 alloc logged `349.06 MiB`, `+1.56 MiB` unexplained) |
-| **Triton fused `q_bw16` vs eager PyTorch ref** | **`~158×` faster** (`157.9×`, `159.2×`; `0.016 µs / 128D vec`) |
-| **Triton fused `unpack + decode`** | **`0.019–0.020 µs / 128D vec`** |
-| **End-to-end `BW16-2b` encode (Triton + rot + norm)** | **`0.352 µs / 128D vec`** *(vs `0.028 µs` PyTorch `TurboQuant-2b` — `~12.6×` slower)* |
+| **Triton `BW16 k2` (`32b`, `0.92×14`, early-exit)** | **`0.214 µs/vec`** enc (`1.19 GB/s`, `0.237` e2e) · **`0.020 µs/vec`** unpack+decode (`12.55 GB/s`) |
+| **Triton `BW16 k3` (`48b`, `0.92×14`, early-exit)** | **`0.150 µs/vec`** enc (`1.70 GB/s`, `0.170` e2e) · **`0.019 µs/vec`** unpack+decode (`13.40 GB/s`) |
 
 ---
 
@@ -81,11 +80,35 @@ Matched `0.92×14`, real FP16 norms, Layer 0 FP16, `√(d/128)`-scaled legal alt
 
 ---
 
+## 4. Fair Triton `k2` (32b) & `k3` (48b) Speed Benchmark (`benchmarks/gpu_step3b_triton_k2k3_fair.py`, `58602c3`)
+
+Tesla T4, `N=16,384 × 128D` vectors (`131,072` `BW16` blocks; FP16 size = `4.19 MB`), matched `0.92×14` pullback schedule. Both `BW16 k2` (`10.39 dB`) and `k3` (`16.04 dB`) are `100.0000%` idempotent on `lo32` and `hi16`.
+
+| Kernel | Total (ms) | `µs / 128D vec` | FP16 GB/s |
+|---|---:|---:|---:|
+| Triton `BW16 k2` enc (`0.88×8`, no early-exit) | `5.560` | `0.339` | `0.75` |
+| Triton `BW16 k2` enc (`0.92×14`, early-exit) | `3.514` | `0.214` | `1.19` |
+| Triton `BW16 k2` unpack+decode (`32b`) | `0.334` | `0.020` | `12.55` |
+| **Triton `BW16 k3` enc (`0.92×14`, early-exit)** | **`2.465`** | **`0.150`** | **`1.70`** |
+| **Triton `BW16 k3` unpack+decode (`48b`)** | **`0.313`** | **`0.019`** | **`13.40`** |
+| Triton `E8 k2` enc (`0.92×14`, Voronoi\*, no pack) | `0.221` | `0.014` | `18.96` |
+| Triton `E8 k2` decode (Voronoi\*, no unpack) | `0.111` | `0.007` | `37.79` |
+| Triton `E8 k3` enc (`0.92×14`, Voronoi\*, no pack) | `0.427` | `0.026` | `9.83` |
+| Triton `E8 k3` decode (Voronoi\*, no unpack) | `0.116` | `0.007` | `36.19` |
+| PyTorch `TQ-2b` bucketize (no pack) | `0.144` | `0.009` | `29.03` |
+| PyTorch `TQ-2b` lookup (no unpack) | `0.158` | `0.010` | `26.59` |
+| PyTorch `TQ-3b` bucketize (no pack) | `0.162` | `0.010` | `25.92` |
+| PyTorch `E8P-65536` `O(256)` enc (eager CUDA) | `138.053` | `8.426` | `0.03` |
+| `BW16 k2` e2e (norm + dense rot + Triton `32b`) | `3.879` | `0.237` | `1.08` |
+| `BW16 k3` e2e (norm + dense rot + Triton `48b`) | `2.787` | `0.170` | `1.50` |
+
+---
+
 ## Open Obstacles
 
-- **Asymmetric query scoring without a `2^32`/`2^48` LUT:** Unlike `E8` (`65,536`-entry LUT), `BW16` needs factored scoring or the `0.020 µs/vec` fused Triton decode cost.
-- **Encode latency:** Triton `BW16-2b` encode (`0.352 µs/vec`) is `~12.6×` slower than PyTorch `TurboQuant-2b` (`0.028 µs/vec`), and the Triton kernel is not yet extended to 48-bit `k3`.
-- **Scale & long context:** Testing `7B–8B` models (requiring a `>15 GB` GPU) and `RULER`/`LongBench` remains open.
+- **Asymmetric query scoring without a `2^32`/`2^48` LUT:** Unlike `E8` (`65,536`-entry LUT), `BW16` needs factored scoring or the `0.019–0.020 µs/vec` fused Triton decode cost.
+- **Encode latency:** Even with matched `0.92×14` + early exit, Triton `BW16` encode (`0.214` / `0.150 µs/vec`) is `5.8–15.9×` slower than our unpacked Triton `E8` Voronoi proxy (`0.014` / `0.026 µs/vec`) and `15.2–24.4×` slower than unpacked PyTorch `TQ` bucketize (`0.009` / `0.010 µs/vec`).
+- **Scale & long context:** Testing `7B–8B` models (requiring a `>15 GB` GPU), real incremental cached generation (`use_cache=True`), and `RULER`/`LongBench` remains open.
 
 ---
 
@@ -100,7 +123,8 @@ benchmarks/
 ├── gpu_lattice_bw16_vs_e8_vs_turboquant.py # Initial un-dithered BW16 vs E8 vs TQ (k2v2/k3v2/k3v3)
 ├── gpu_step1_uint32_vram_proof.py          # 32-bit uint32 bijection + exact 6.11x k2v2 VRAM proof
 ├── gpu_step2_multimodel_niah.py            # 3-model x 3-seed simulation + KIVI + 10-trial NIAH
-├── gpu_step3_triton_bw16.py                # Fused Triton GPU kernel (~158x vs eager ref)
+├── gpu_step3_triton_bw16.py                # Initial isolated Triton Q_BW16 / k2 (0.88x8) microbenchmark
+├── gpu_step3b_triton_k2k3_fair.py          # Triton BW16 k2 (32b) & k3 (48b), 0.92x14 + fair speed table
 ├── gpu_packed_vs_sim_multislice.py         # G / tie rate / mean-bias diagnostics
 ├── gpu_packed_10slice_paired.py            # Archived 10-slice locked-alpha k2v2 run
 ├── gpu_diag_s9_matched.py                  # Matched pullback + collision + S9 L1 attribution
