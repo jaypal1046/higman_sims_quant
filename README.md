@@ -15,7 +15,7 @@ Exact, bit-packable **16-dimensional Barnes–Wall ($BW_{16}$)** Voronoi lattice
 | **32-bit `BW16/4·BW16` bijection** (`BW16/4BW16` proof + `100,000` blocks) | Algebraically bijective; `max \|y_unpacked - y_true\| = 0.000000e+00` (`100.0000%` exact) |
 | **48-bit `BW16/8·BW16` bijection** (`uint32 + uint16`, proof + `100k` blocks + `50k` inverse) | Algebraically bijective; `max \|y_unpacked - y_true\| = 0.000000e+00` (`17,164/65,536` unique `hi16` in first 20k) |
 | **Exact `k2v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`293.50 MiB`** (**`6.11×`**, `2.621 bpd`, saved `1,498.50 MiB`; raw alloc matched) |
-| **Exact `k3v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`347.50 MiB`** (**`5.16×`**, `3.103 bpd`, saved `1,444.50 MiB`; raw T4 alloc logged `349.06 MiB`, `+1.56 MiB` unexplained) |
+| **Exact `k3v2` tensor size** (`Qwen2.5-1.5B`, `T=65,536`, L0 FP16) | `1,792.00 MiB` → **`347.5000 MiB`** (**`5.16×`**, `3.103 bpd`, saved `1,444.50 MiB`; `0 B` overhead on clean alloc; earlier `+1.56 MiB` reproduced as allocator-state artifact on `ks[0]`) |
 | **Triton `BW16 k2` (`32b`, `0.92×14`, early-exit)** | **`0.214 µs/vec`** enc (`1.19 GB/s`, `0.237` e2e) · **`0.020 µs/vec`** unpack+decode (`12.55 GB/s`) |
 | **Triton `BW16 k3` (`48b`, `0.92×14`, early-exit)** | **`0.150 µs/vec`** enc (`1.70 GB/s`, `0.170` e2e) · **`0.019 µs/vec`** unpack+decode (`13.40 GB/s`) |
 
@@ -73,10 +73,11 @@ Matched `0.92×14`, real FP16 norms, Layer 0 FP16, `√(d/128)`-scaled legal alt
 
 ---
 
-## 3. Diagnostics (`benchmarks/gpu_diag_s9_matched.py`, `b666c28`)
+## 3. Diagnostics (`gpu_diag_s9_matched.py` `b666c28`; `gpu_diag_step3_16_17_18.py` `5d7aac0`/`d7f0a1b`)
 
-- **Sim-to-packed gap (`0.51–0.73 dB`):** Matching pullback schedules (`0.88×12` vs `0.92×14`) rules out pullback mismatch as the main driver (`0.03–0.08 dB` shift). Un-dithered `BW16 sim` is not 32-bit packable (`22.16%` K / `22.53%` V coset collisions on real S9), and enforcing a bijection raises initial overload by `+11` to `+15` points. However, how much of the `0.51–0.73 dB` loss is caused by boundary ties alone remains **unconfirmed** pending a controlled ablation.
-- **S9 `k2v2` spike (`334.6–850.9` on chunk `c0`):** Zero-fallback is **`0.0000%` everywhere**. Single-layer attribution locates the spike in **Layer 1 (`||K||_max = 154.6`)**: keeping only L1 FP16 drops `BW16 alt (18.0)` `c0` from **`398.30 → 18.66`**, while quantizing only L1 jumps `12.09 → 301.57`. The underlying mechanism behind that jump remains **unconfirmed**.
+- **`k3v2` `+1.56 MiB` delta (`#18`):** **Solved.** A clean allocation uses **exact `347.5000 MiB` (`0 B` logical, storage, and CUDA allocator overhead)**. Running immediately after the 100k bijection test triggered a single-allocation allocator-bookkeeping overshoot exclusively on `ks[0]` (`+817,152 B` here, `v_extras=[]`), fully freed on `del`.
+- **Sim-to-packed gap (`#17`):** **Solved.** Matching pullback (`0.88×12` vs `0.92×14`) shifts SNR only `0.03–0.08 dB`. Clean ablation at `0.92×14` proves **100% of the legal-packing loss (`-0.52` to `-0.78 dB` at `k2`, `-0.23` to `-0.31 dB` at `k3`) comes from extra radial pullback on tied Voronoi-boundary blocks** (`extra_pb_frac == tie_wrap_rate` identically in every row!): unchanged blocks stay within `±0.08 dB`, while boundary blocks drop `-2.10` to `-3.51 dB`. At `k3`, the boundary fraction drops `3×` (`18.19% → 5.98%` on `BW16`; `17.09% → 5.13%` on `E8`).
+- **Layer-1 spikes (`#16`):** **Located across both `k2v2` and `k3v2`.** On `S9 c0` (`k2v2`), fine `α` sweep (`16.50..19.03`) shows non-monotonic single-token jumps (`12.26` to `370.23` PPL; `max |Δlogit| = 53.2–65.3` from `||K||_max = 154.7` in Layer 1 Head 0); keeping `pos 0` FP16 *explodes* `S9 c0` (`398.30 → 3,427.16`) due to logit imbalance. On `Qwen2.5-1.5B` `seed=999` (`k3v2`), **all three** outlier chunks trace to Layer 1 (`S22 c0: 57.79 → 22.35`, `S23 c2: 43.09 → 11.36`, `S4 c0: 42.94 → 16.23` when keeping L1 FP16 — and `22.83 / 12.85 / 18.67` keeping only `pos 0` FP16, beating `E8` on all three).
 
 ---
 
@@ -128,6 +129,7 @@ benchmarks/
 ├── gpu_packed_vs_sim_multislice.py         # G / tie rate / mean-bias diagnostics
 ├── gpu_packed_10slice_paired.py            # Archived 10-slice locked-alpha k2v2 run
 ├── gpu_diag_s9_matched.py                  # Matched pullback + collision + S9 L1 attribution
+├── gpu_diag_step3_16_17_18.py              # #18 clean k3v2 VRAM, #17 gap ablation, #16 L1/pos0 spikes
 ├── gpu_packed_nslice_k2k3.py               # N=48 paired k2v2 & k3v2 benchmark (fixed in advance)
 ├── gpu_e8p_65536_k2v2_eval.py              # Post-hoc E8P-65536 reimplementation (10.47 dB, K&V)
 ├── gpu_spherical_shell_k2k3.py             # Post-hoc oracle* spherical E8 (R2<=44) & BW16 (R2<=52/212)
