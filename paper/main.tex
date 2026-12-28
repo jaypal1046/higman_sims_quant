@@ -11,11 +11,12 @@
 \usepackage{pdflscape}
 \usepackage{afterpage}
 \hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
-\setlength{\parskip}{0.38em}
+\setlength{\parskip}{0.30em}
 \setlength{\parindent}{0pt}
 
-\title{\textbf{Exact, Bit-Packable 16-Dimensional Barnes--Wall ($BW_{16}$) Codecs\\
-for Low-Bit Online KV-Cache Compression:\\
+\title{\textbf{Exact, Bit-Packable 16-Dimensional\\
+Barnes--Wall ($BW_{16}$) Codecs for Low-Bit\\
+Online KV-Cache Compression:\\
 Tradeoffs at 2-Bit Keys and Gains at 3-Bit Keys}}
 
 \author{Jayprakash Pal\\
@@ -134,6 +135,7 @@ Table~\ref{tab:vram} summarizes bijection proofs and real Tesla T4 \texttt{torch
 \centering
 \caption{Explicit bijection verification ($100{,}000$ random 16D blocks) and exact KV-cache tensor sizes (\textsc{Qwen2.5-1.5B}, $28$L, $2$ KV heads, $d=128$, $T=65{,}536$, Layer~0 FP16).}
 \label{tab:vram}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{lccccc}
 \toprule
 Codec & Payload / block & Max err & Exact rate & Exact MiB (bpd) & Ratio (saved) \\
@@ -142,7 +144,8 @@ FP16 Baseline & 256 bits & -- & -- & 1,792.00 (16.000) & $1.00\times$ (0.00 MiB)
 $BW_{16}$ $k_2v_2$ (\texttt{uint32}) & 32b / 32b & $0.000000$ & $100.0000\%$ & \textbf{293.50 (2.621)} & $\mathbf{6.11\times}$ (1,498.50 MiB) \\
 $BW_{16}$ $k_3v_2$ (\texttt{u32}+\texttt{u16} K, \texttt{u32} V) & 48b / 32b & $0.000000$ & $100.0000\%$ & \textbf{347.50 (3.103)} & $\mathbf{5.16\times}$ (1,444.50 MiB) \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \emph{Byte-count verification and allocation note:} Layer~0 FP16 holds $2 \times 2 \times 65{,}536 \times 128 \times 2\text{ B} = 64.00\text{ MiB}$. Each quantized layer stores $2 \times 65{,}536$ vectors with $34\text{ B/vec}$ for $2$-bit (\texttt{uint32}$\times 8 + \text{FP16 norm}$) and $50\text{ B/vec}$ for $3$-bit (\texttt{uint32}$\times 8 + \text{uint16}\times 8 + \text{FP16 norm}$). For $27$ quantized layers this gives $64.00 + 27(4.25 + 4.25) = 293.50\text{ MiB}$ ($k_2v_2$, $2.621\text{ bpd}$, $6.11\times$) and $64.00 + 27(6.25 + 4.25) = 347.50\text{ MiB}$ ($k_3v_2$, $3.103\text{ bpd}$, $5.16\times$). Every individual tensor is an exact multiple of $512\text{ B}$. On Tesla T4, \texttt{torch.cuda.memory\_allocated()} matched $293.50\text{ MiB}$ exactly for $k_2v_2$, but logged $349.06\text{ MiB}$ ($3.117\text{ bpd}$, $5.13\times$) for $k_3v_2$—a $+1.56\text{ MiB}$ ($+0.45\%$) delta whose cause has not yet been isolated. We report the exact tensor-size calculation ($347.50\text{ MiB}$) as primary.
@@ -331,9 +334,9 @@ $BW_{16}$-2b end-to-end (Triton + rot) & 5.770 & 0.352 & -- \\
 
 \section{Discussion, Limitations, and Open Obstacles}
 \begin{itemize}
-  \item \textbf{Voronoi shaping vs.\ spherical-shell codebooks:} At $k_2v_2$, spherical-shell $BW_{16}$ ($R^2 \le 52$, oracle) cuts the extreme spike from $136.46 \to 50.26$ ($33.120 \to 25.971$ mean, median $24.78$ vs.\ $25.16$), yet still trails $E_8\text{P}$-65536 on $\log\text{PPL}$ ($+0.0380$, $t=+2.35$, $p=0.0228$, $18/48$ wins), likely reflecting higher 16D overload ($32.71\%$ at $R^2 \le 52$). At $k_3v_2$, Voronoi shaping costs $BW_{16}$ only $0.209$ PPL vs.\ oracle spherical-shell $BW_{16}$ ($16.171$ vs.\ $15.962$). Designing a fast, exact enumerative/shell indexer for $BW_{16}$ balls ($R^2 \le 52$ and $212$) remains open.
+  \item \textbf{Voronoi shaping vs.\ spherical-shell codebooks:} At $k_2v_2$, spherical-shell $BW_{16}$ ($R^2 \le 52$, oracle) cuts the extreme spike from $136.46 \to 50.26$ ($33.120 \to 25.971$ mean, median $24.78$ vs.\ $25.16$), yet still trails $E_8\text{P}$-65536 on $\log\text{PPL}$ ($+0.0380$, $t=+2.35$, $p=0.0228$, $18/48$ wins), possibly reflecting higher 16D overload ($32.71\%$ T4 CUDA RNG at $R^2 \le 52$). At $k_3v_2$, Voronoi shaping costs $BW_{16}$ only $0.209$ PPL vs.\ oracle spherical-shell $BW_{16}$ ($16.171$ vs.\ $15.962$). Designing a fast, exact enumerative/shell indexer for $BW_{16}$ balls ($R^2 \le 52$ and $212$) remains open.
   \item \textbf{Asymmetric query scoring without a $2^{32}/2^{48}$ LUT (main systems obstacle):} $E_8$~\cite{e8kv} scores attention directly via a $2^{16}=65{,}536$-entry query lookup table without decoding keys. $BW_{16}$'s $2^{32}$ ($k_2$) and $2^{48}$ ($k_3$) codebooks preclude a flat table. Practical serving requires either factored scoring across the $32$ $\mathrm{RM}(1,4)$ cosets and lower-dimensional sub-blocks or paying the fused Triton decode cost ($0.020\,\mu\text{s/vec}$). No fused FlashAttention/PagedAttention scorer is implemented here.
-  \item \textbf{Residual sink-key sensitivity on \textsc{Qwen2.5-1.5B}:} Keeping Layer~0 FP16 eliminates the $321.25$-norm outlier layer, but Layer~1 still reaches $\|K\|_{\max} = 154.6$ and drives $100\%$ of S9's $k_2v_2$ spike. Even at $k_3v_2$, \textsc{Qwen2.5-1.5B} seed \texttt{999} shows three outlier slices (S22/S23/S4). Testing Layer~0+1 FP16 or outlier-aware sink-token handling is a direct next step.
+  \item \textbf{Residual sink-key sensitivity on \textsc{Qwen2.5-1.5B}:} Keeping Layer~0 FP16 eliminates the $321.25$-norm outlier layer, but Layer~1 still reaches $\|K\|_{\max} = 154.6$ and accounts for essentially all of S9's $k_2v_2$ chunk-$c_0$ spike. Even at $k_3v_2$, \textsc{Qwen2.5-1.5B} seed \texttt{999} shows three outlier slices (S22/S23/S4). Testing Layer~0+1 FP16 or outlier-aware sink-token handling is a direct next step.
   \item \textbf{Encode latency:} Even fused in Triton, $BW_{16}$-2b encode ($0.352\,\mu\text{s/vec}$) is $\sim 12.6\times$ slower than PyTorch \textsc{TurboQuant}-2b ($0.028\,\mu\text{s/vec}$); the Triton kernel has not yet been extended to 48-bit $k_3$ packing or updated to match the $0.92\times$/14 pullback loop.
   \item \textbf{Scale and evaluation breadth:} All runs use 1.1B--1.7B models on WikiText-2 evaluated in 512-token chunks. Larger models (7B--8B, which exceed a 15\,GB T4 in FP16 with KV cache), longer contexts ($32$K--$128$K), and standard long-context benchmarks (RULER, LongBench) remain open.
   \item \textbf{Explicit \textsc{KIVI} packing:} Our \textsc{KIVI} comparison comes from the earlier un-dithered simulation table rather than the matched $N=48$ paired benchmark.
@@ -358,12 +361,13 @@ All code and scripts are MIT-licensed at \url{https://github.com/jaypal1046/higm
 \section{Conclusion}
 We built, explicitly bit-packed, and benchmarked 16-dimensional Barnes--Wall ($BW_{16}$) lattice codecs for online KV-cache compression against \textsc{TurboQuant}, \textsc{KIVI}, our own $E_8/4E_8$ and $E_8/8E_8$ Voronoi baselines, our reimplementation of a $65{,}536$-codeword $E_8\text{P}$-style spherical codebook ($10.47\text{ dB}$, matching~\cite{e8kv}; applied to K and V here, vs.\ K-only in~\cite{e8kv}), and an oracle* spherical-shell 3-bit $E_8$ codebook ($\|\mathbf{y}\|_2^2 \le 44$, $16{,}702{,}321 < 2^{24}$). Both the 32-bit $BW_{16}/4BW_{16}$ ($2.000\text{ bpd}$) and 48-bit $BW_{16}/8BW_{16}$ ($3.000\text{ bpd}$) bijections are verified bit-exact ($\max\text{ err} = 0.0$) over $100{,}000$ blocks, corresponding to exact tensor sizes of $293.50\text{ MiB}$ ($k_2v_2$, $6.11\times$) and $347.50\text{ MiB}$ ($k_3v_2$, $5.16\times$) at 64K tokens (Layer~0 FP16; raw T4 $k_3v_2$ allocation delta logged $349.06\text{ MiB}$, $+1.56\text{ MiB}$ unexplained), with fast fused Triton decoding ($0.019$--$0.020\,\mu\text{s/vec}$). At \textbf{$k_2v_2$}, post-hoc $E_8\text{P}$-65536 beats both Voronoi shaping codecs ($24.949$ vs.\ $28.300$ $E_8/4E_8$ and $33.120$ $BW_{16}/4BW_{16}$) and oracle* spherical-shell $BW_{16}$ ($25.971$, $\log\text{PPL}$ $+0.0380$, $p=0.0228$, $18/48$ wins), even though spherical shaping eliminates the $136.46$ tail spike. At \textbf{$k_3v_2$}, in our single-model, single-seed post-hoc comparison (\textsc{Qwen2.5-1.5B}, seed \texttt{42}, $N=48$, differing in V codec as well), packed $BW_{16}/8BW_{16}$ ($16.171$) beats oracle* $E_8$-sph-3b* + $E_8\text{P}$-65536 V ($16.590$; PPL $-0.420$, $p=0.0075$, $\log\text{PPL}$ $-0.0245$, $p=0.0114$, $33/48$ wins), while oracle* spherical-shell $BW_{16}$ reaches $15.962$ ($41/48$). Separately across five packed $k_3v_2$ runs vs.\ our $E_8/8E_8$ Voronoi baseline and \textsc{TurboQuant}, $BW_{16}/8BW_{16}$ wins in 4 of 5 runs ($p \le 0.0014$), with no clear difference on \textsc{Qwen2.5-1.5B} seed \texttt{999}. All conclusions remain limited to WikiText-2, 1.1B--1.7B models, 512-token evaluation chunks, and no fused attention scorer; matching V codecs across runs, explicit spherical indexers, LUT-free query scoring, and 7B--8B long-context benchmarks are the primary open challenges.
 
+\clearpage
 \appendix
 \section{Archived Exploratory $k_2v_2$ Runs}
 \label{app:legacy}
-For archival transparency, Table~\ref{tab:legacy} retains the earlier 10-slice locked-$\alpha$ paired $k_2v_2$ run (\texttt{gpu\_packed\_10slice\_paired.py}, commit \texttt{bddda00}, $20{,}480$ tokens, real FP16 norms), superseded by the $N=48$ run fixed in advance in Table~\ref{tab:n48}.
+For archival transparency, Table~\ref{tab:legacy} retains the earlier 10-slice locked-$\alpha$ paired $k_2v_2$ run (\path{gpu_packed_10slice_paired.py}, commit \texttt{bddda00}, $20{,}480$ tokens, real FP16 norms), superseded by the $N=48$ run fixed in advance in Table~\ref{tab:n48}.
 
-\begin{table}[htbp]
+\begin{table}[!htbp]
 \centering
 \caption{Archived 10-slice locked-$\alpha$ $k_2v_2$ evaluation (\textsc{Qwen2.5-1.5B}, Layer~0 FP16; superseded by $N=48$ Table~\ref{tab:n48}). ``$\pm$'' is population SD ($\mathrm{ddof}=0$).}
 \label{tab:legacy}
@@ -386,6 +390,8 @@ $BW_{16}$ alt ($19.03$, 10.40 dB) & $31.166\pm10.922$ & 28.000 \\
 \end{table}
 
 \begin{thebibliography}{19}
+\setlength{\itemsep}{1.5pt}
+\setlength{\parskip}{0pt}
 \bibitem{conway} J. H. Conway and N. J. A. Sloane, \emph{Sphere Packings, Lattices and Groups}, 3rd ed., Springer, 1999.
 \bibitem{kivi} Z. Liu et al., ``KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache,'' \emph{ICML}, 2024.
 \bibitem{kvquant} C. Hooper et al., ``KVQuant: Towards 10 Million Context Length LLM Inference with KV Cache Quantization,'' \emph{NeurIPS}, 2024.
