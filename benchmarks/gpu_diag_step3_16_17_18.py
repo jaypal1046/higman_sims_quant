@@ -164,21 +164,31 @@ def run_diag_18() -> dict:
     torch.cuda.empty_cache()
     after_del_fp16 = torch.cuda.memory_allocated()
     l0 = [torch.zeros(H, T, D, dtype=torch.float16, device=DEVICE) for _ in range(2)]
-    ks = [
-        (
-            torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE),
-            torch.zeros(H * T, D // 16, dtype=torch.int16, device=DEVICE),
-            torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE),
-        )
-        for _ in range(L - 1)
-    ]
-    vs = [
-        (
-            torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE),
-            torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE),
-        )
-        for _ in range(L - 1)
-    ]
+    d_l0 = torch.cuda.memory_allocated() - after_del_fp16
+    ks = []
+    first_k_extras = []
+    for li in range(L - 1):
+        pb = torch.cuda.memory_allocated()
+        t1 = torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE)
+        t2 = torch.zeros(H * T, D // 16, dtype=torch.int16, device=DEVICE)
+        t3 = torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE)
+        pa = torch.cuda.memory_allocated()
+        exp = (t1.numel() * 4 + t2.numel() * 2 + t3.numel() * 2)
+        if pa - pb != exp:
+            first_k_extras.append((li, pa - pb, exp, pa - pb - exp))
+        ks.append((t1, t2, t3))
+    after_ks_s4 = torch.cuda.memory_allocated() - after_del_fp16
+    vs = []
+    first_v_extras = []
+    for li in range(L - 1):
+        pb = torch.cuda.memory_allocated()
+        t1 = torch.zeros(H * T, D // 16, dtype=torch.int32, device=DEVICE)
+        t2 = torch.zeros(H * T, 1, dtype=torch.float16, device=DEVICE)
+        pa = torch.cuda.memory_allocated()
+        exp = (t1.numel() * 4 + t2.numel() * 2)
+        if pa - pb != exp:
+            first_v_extras.append((li, pa - pb, exp, pa - pb - exp))
+        vs.append((t1, t2))
     k3v2_s4_minus_base = torch.cuda.memory_allocated() - base_s4
     k3v2_s4_minus_after_del = torch.cuda.memory_allocated() - after_del_fp16
     del l0, ks, vs
@@ -201,12 +211,17 @@ def run_diag_18() -> dict:
         "step4_style_extra_bytes": k3v2_s4_minus_base - logical_bytes,
         "step4_style_extra_mib": (k3v2_s4_minus_base - logical_bytes) / mib,
         "after_del_minus_base_bytes": after_del_fp16 - base_s4,
+        "s4_l0_bytes": d_l0,
+        "s4_after_ks_mib": after_ks_s4 / mib,
+        "s4_k_extras": first_k_extras[:5],
+        "s4_v_extras": first_v_extras[:5],
     }
     print(f"  Clean FP16 alloc             : {res['fp16_mib_clean']:.4f} MiB ({fp16_bytes:,} B)")
     print(f"  Clean k3v2 L0 / +K / +V      : {res['after_l0_mib']:.4f} / {res['after_ks_mib']:.4f} / {res['after_vs_mib']:.4f} MiB")
     print(f"  Logical / Storage sum        : {res['logical_mib']:.4f} / {res['storage_mib']:.4f} MiB")
     print(f"  Clean delta vs logical       : {res['delta_vs_logical_bytes']:,} bytes")
     print(f"  Step4 base0 / after_del_fp16 : {res['base_s4_mib']:.4f} / {res['after_del_fp16_mib']:.4f} MiB (diff = {res['after_del_minus_base_bytes']:,} B)")
+    print(f"  Step4 l0={d_l0/mib:.4f} MiB | +K={after_ks_s4/mib:.4f} MiB | k_extras={first_k_extras} | v_extras={first_v_extras}")
     print(f"  Step4 k3v2 - base0           : {res['k3v2_s4_minus_base_mib']:.4f} MiB (extra = {res['step4_style_extra_mib']:.4f} MiB / {res['step4_style_extra_bytes']:,} B)")
     print(f"  Step4 k3v2 - after_del_fp16  : {res['k3v2_s4_minus_after_del_mib']:.4f} MiB")
     # Also test what shape difference equals 1.5625 MiB (1,638,400 bytes)
@@ -443,7 +458,9 @@ def run_diag_16(rm: torch.Tensor) -> dict:
     tok = AutoTokenizer.from_pretrained(mname)
     model = AutoModelForCausalLM.from_pretrained(mname, dtype=torch.float16).to(DEVICE).eval()
     ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")
-    all_ids = tok("\n\n".join(ds["text"]), return_tensors="pt")["input_ids"].to(DEVICE)
+    text = "\n\n".join(x["text"] for x in ds if x["text"].strip())
+    all_ids = tok(text, return_tensors="pt")["input_ids"].to(DEVICE)
+    print(f"  WikiText-2 tokens (exact match to prior runs): {all_ids.shape[1]:,}")
 
     # --- Part 16A: Fine alpha sweep on S9 c0 (quantize ONLY Layer 1, BW16 alt k2v2) ---
     s9_c0 = all_ids[:, 512 + 8 * 2048 : 512 + 8 * 2048 + 512]
@@ -481,8 +498,8 @@ def run_diag_16(rm: torch.Tensor) -> dict:
     alphas = [16.5, 17.0, 17.25, 17.5, 17.75, 18.0, 18.25, 18.5, 19.03]
     sweep_16a = []
     print("\n  Fine alpha sweep on S9 c0 (Quantize ONLY Layer 1, BW16 alt k2v2, 0.92x14):")
-    print(f"  {'alpha':>6} | {'PPL(L1)':>8} | {'no-pos0':>8} | {'no-top4':>8} | {'K_SNR':>6} | {'pos0_cos':>8} | {'pos0_||dK||':>11} | {'max_dLogit':>10} | {'worst_tok_dNLL':>14}")
-    print("  " + "-" * 102)
+    print(f"  {'alpha':>6} | {'PPL(L1)':>8} | {'no-pos0':>8} | {'no-top4':>8} | {'K_SNR':>6} | {'p0_cos':>6} | {'p0_dK':>6} | {'p0_attn%':>8} | {'max_dL':>7} | {'worst_tok_dNLL':>14}")
+    print("  " + "-" * 106)
     top4_pos = tuple(top_pos.indices[:4].tolist())
     # Repeat K across GQA heads (12 / 2 = 6) for logit shift
     k1_rep = k1.repeat_interleave(6, dim=1)
@@ -520,15 +537,19 @@ def run_diag_16(rm: torch.Tensor) -> dict:
             "pos0_attn_mass": p0_attn, "worst_tok_pos": wp + 1, "worst_tok_dnll": float(dnll[wp].item()),
         }
         sweep_16a.append(row)
-        print(f"  {a:6.2f} | {p_all:8.2f} | {p_no0:8.2f} | {p_no4:8.2f} | {k_snr:6.2f} | {cos0:8.4f} | {dk0:11.2f} | {max_dl:10.2f} | {wt:>14}")
+        print(f"  {a:6.2f} | {p_all:8.2f} | {p_no0:8.2f} | {p_no4:8.2f} | {k_snr:6.2f} | {cos0:6.4f} | {dk0:6.2f} | {p0_attn*100:7.2f}% | {max_dl:7.2f} | {wt:>14}")
 
-    # Test keeping ONLY pos 0 FP16 for ALL layers (L1..L27) on S9 c0 at a=18.0
+    # Test keeping ONLY pos 0 FP16 for ALL layers (L1..L27) and L1-ONLY on S9 c0 at a=18.0
     kq18 = PackedAltCodec("BW16", 128, 2, 18.0, 42, rm)
     vq18 = PackedAltCodec("BW16", 128, 2, 18.0, 43, rm)
     p_allq, _ = eval_chunk(model, s9_c0, kq18, vq18)
     p_allq_no0, _ = eval_chunk(model, s9_c0, kq18, vq18, keep_pos_fp16=(0,))
     p_allq_no4, _ = eval_chunk(model, s9_c0, kq18, vq18, keep_pos_fp16=top4_pos)
-    print(f"\n  S9 c0 ALL-Q (BW16 alt a=18.0): full={p_allq:.2f} | keep pos0 FP16={p_allq_no0:.2f} | keep L1-top4 pos FP16={p_allq_no4:.2f}")
+    p_allq_nol1, _ = eval_chunk(model, s9_c0, kq18, vq18, skip_layers=(0, 1))
+    print(f"\n  S9 c0 ALL-Q (BW16 alt a=18.0): full={p_allq:.2f} | keep pos0 FP16={p_allq_no0:.2f} | keep L1-FP16={p_allq_nol1:.2f} | keep L1-top4 pos FP16={p_allq_no4:.2f}")
+    # Also inspect exact token 0's norm & logit jump at L1
+    print(f"  S9 c0 pos0 token={repr(tok.decode([int(s9_c0[0,0].item())]))} | L1 ||K[0]||: H0={k_norms[0,0,0]:.2f}, H1={k_norms[0,1,0]:.2f} | FP16 pos0 attn mass={pos0_attn_base*100:.2f}%")
+    # Also inspect pos0 norm in Layer 1 on S22 c3 later
 
     # --- Part 16B: Qwen2.5-1.5B seed=999 k3v2 spike slices (S22, S23, S4 -> 0-indexed 21, 22, 3) ---
     print("\n  [16B] Qwen2.5-1.5B seed=999 k3v2 spike slices (S22, S23, S4): checking Layer-1 & pos0!")
@@ -581,6 +602,8 @@ def run_diag_16(rm: torch.Tensor) -> dict:
 
 
 def main():
+    import sys
+    only_16_18 = "--only-16-18" in sys.argv
     t0 = time.time()
     print("=" * 96)
     print("  STEP 3 DIAGNOSTIC: #18 (k3v2 +1.56 MiB) | #17 (SIM->PACKED GAP) | #16 (L1 S9 & s999 SPIKES)")
@@ -590,7 +613,7 @@ def main():
 
     out = {
         "diag_18": run_diag_18(),
-        "diag_17": run_diag_17(rm),
+        "diag_17": {} if only_16_18 else run_diag_17(rm),
         "diag_16": run_diag_16(rm),
         "elapsed_s": time.time() - t0,
     }
