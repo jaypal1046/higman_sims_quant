@@ -117,6 +117,18 @@ Tesla T4, `N=16,384 × 128D` vectors (`131,072` `BW16` blocks; FP16 size = `4.19
 
 ---
 
+## 6. Real Bit-Packed `KIVI` & Disjoint Held-Out `S49..S144` (`gpu_step5_kivi_and_heldout_s49_s144.py`, `bff4a6e`)
+
+All hyperparameters fixed in advance; `KIVI` uses real `uint2`/`uint3` bit packing (`0` errors over `64,000` vals each) with real FP16 group scale + zero-point. Covers `294,912 / 298,938` tokens (`98.7%`) across three completely disjoint 48-slice WikiText-2 blocks!
+
+- **Block 2 (`S49..S96`, `N=48`, fresh `seed=2027`):**
+  - **Under `L0 FP16` only:** Higher-bitrate `KIVI g=64` (`+0.375 bpd`) beats rotated codecs (`k2v2`: `23.770` vs `E8P` `26.354`, `44/48`; `k3v2`: `16.144` vs `BW16` `17.598`, `BW16` wins `3/48`). At closer bitrate, **`BW16` (`347.50 MiB`) crushes `KIVI g=128` (`361.00 MiB`): `17.598` vs `19.458` (`46/48`, `p<1e-4`)!** vs `TQ`: `42/48` (`p=0.0006`); vs `E8/8E8`: `39/48` (`p=0.4085` raw / `0.1210` log due to L1 spikes).
+  - **Under `L0+L1 FP16`:** **`BW16` (`15.806`, `401 MiB`) beats `E8/8E8` (`16.145`, `42/48`, `p<1e-4`)** and **matches/edges out `KIVI g=64` (`15.875`, `440 MiB`, `29/48`, `p=0.1326`) with `-39 MiB` (`-8.9%`) less memory!**
+- **Block 3 (`S97..S144`, `N=48`, fresh `seed=3037`, `L0+L1 FP16`):**
+  - **`BW16` (`14.384`, `401 MiB`) strictly beats `KIVI g=64` (`14.569`, `440 MiB`, `-0.185 PPL, 35/48, p=0.0002`)**, beats **`E8/8E8` (`14.706`, `42/48, p<1e-4`)**, and sweeps **`TQ` (`15.130`, `48/48`, `p<1e-4`)**!
+
+---
+
 ## Open Obstacles
 
 - **Asymmetric query scoring without a `2^32`/`2^48` LUT:** Unlike `E8` (`65,536`-entry LUT), `BW16` needs factored scoring or the `0.019–0.020 µs/vec` fused Triton decode cost.
@@ -143,6 +155,7 @@ benchmarks/
 ├── gpu_diag_s9_matched.py                  # Matched pullback + collision + S9 L1 attribution
 ├── gpu_diag_step3_16_17_18.py              # #18 clean k3v2 VRAM, #17 gap ablation, #16 L1/pos0 spikes
 ├── gpu_step4_kv_factorial_and_l0l1.py      # #14 clean fixed-V K factorial & #19 L0/L1/sink/centerK*
+├── gpu_step5_kivi_and_heldout_s49_s144.py  # #11 real packed KIVI & #12/#9 disjoint S49..S144 confirmation
 ├── gpu_packed_nslice_k2k3.py               # N=48 paired k2v2 & k3v2 benchmark (fixed in advance)
 ├── gpu_e8p_65536_k2v2_eval.py              # Post-hoc E8P-65536 reimplementation (10.47 dB, K&V)
 ├── gpu_spherical_shell_k2k3.py             # Post-hoc oracle* spherical E8 (R2<=44) & BW16 (R2<=52/212)
