@@ -207,9 +207,14 @@ class StreamingQuantizedCache(DynamicCache):
         self.kivi_k_tail: Dict[int, torch.Tensor] = {}
         self.kivi_v_q: Dict[int, torch.Tensor] = {}
 
-    def update(self, key_states, value_states, layer_idx, cache_kwargs=None):
+    def update(self, key_states, value_states, layer_idx, cache_kwargs=None, **extra_kwargs):
+        def _sup(k, v):
+            if cache_kwargs is not None:
+                return super(StreamingQuantizedCache, self).update(k, v, layer_idx, cache_kwargs, **extra_kwargs)
+            return super(StreamingQuantizedCache, self).update(k, v, layer_idx, **extra_kwargs)
+
         if layer_idx in self.skip_layers or (self.kq is None and self.kivi_cfg is None):
-            return super().update(key_states, value_states, layer_idx, cache_kwargs)
+            return _sup(key_states, value_states)
 
         B, H, T_new, D = key_states.shape
         if self.kivi_cfg is not None:
@@ -246,13 +251,13 @@ class StreamingQuantizedCache(DynamicCache):
             # Initialize layer metadata cleanly via super().update on first touch, then replace backing tensors
             if hasattr(self, "layers"):
                 if len(self.layers) <= layer_idx or not getattr(self.layers[layer_idx], "is_initialized", True):
-                    super().update(k_all, v_all, layer_idx, cache_kwargs)
+                    _sup(k_all, v_all)
                 else:
                     self.layers[layer_idx].keys = k_all
                     self.layers[layer_idx].values = v_all
             else:
                 if len(self.key_cache) <= layer_idx:
-                    super().update(k_all, v_all, layer_idx, cache_kwargs)
+                    _sup(k_all, v_all)
                 else:
                     self.key_cache[layer_idx] = k_all
                     self.value_cache[layer_idx] = v_all
@@ -269,7 +274,7 @@ class StreamingQuantizedCache(DynamicCache):
         bv = getattr(self.vq, "bd", D)
         self.blk_off_k[layer_idx] = ok + (B * H * T_new * D) // bk
         self.blk_off_v[layer_idx] = ov + (B * H * T_new * D) // bv
-        return super().update(kd, vd, layer_idx, cache_kwargs)
+        return _sup(kd, vd)
 
 
 def make_cache(method: str, ctx: dict) -> StreamingQuantizedCache:
