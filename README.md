@@ -129,6 +129,22 @@ All hyperparameters fixed in advance; `KIVI` uses real `uint2`/`uint3` bit packi
 
 ---
 
+## 7. Real Incremental Cached `32K` PPL & `108`-Trial NIAH (`gpu_step6_cached_longctx_and_niah.py`, `4bd6504`)
+
+Strictly causal `StreamingQuantizedCache(DynamicCache)` (`use_cache=True`, `L0+L1 FP16`, every token quantized **once** on entry; `0` tail buffer for lattice/`TQ`, `R=64` FP16 tail for `KIVI g=64`).
+
+| Method (`64K MiB`) | `32K` Overall | `0–4K` | `4–8K` | `8–16K` | `16–31K` | `108`-Trial NIAH | `128`-Tok Greedy Match |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `FP16` (`1,792`) | `7.978` | `10.92` | `9.19` | `5.56` | `8.52` | **`108/108 (100.0%)`** | `128/128 (100.0%)` |
+| `KIVI g=64 k3v2` (`440`) | **`9.240`** | `12.98` | **`10.70`** | **`6.46`** | **`9.78`** | **`103/108 (95.4%)`** | `7/128 (7.8%)` |
+| `TQ k3v2` (`401`) | `10.162` | `13.72` | `11.70` | `7.31` | `10.73` | `99/108 (91.7%)` | `1/128 (3.1%)` |
+| `E8/8E8 k3v2` (`401`) | `9.757` | `13.35` | `11.15` | `6.91` | `10.37` | `100/108 (92.6%)` | `1/128 (3.1%)` |
+| **`BW16/8BW16 k3v2` (`401`)** | `9.508` | **`12.90`** | `10.95` | `6.74` | `10.10` | `99/108 (91.7%)` | `1/128 (2.3%)` |
+
+*(Per-length NIAH `2K/4K/8K`, `36` each: `FP16 36/36/36` · `KIVI 33/36/34` · `TQ 34/34/31` · `E8/8E8 35/34/31` · `BW16 34/33/32`. Zero error runaway across `32,768` continuous cached tokens; `BW16` beats `E8/8E8` and `TQ` in every bucket!)*
+
+---
+
 ## Open Obstacles
 
 - **Asymmetric query scoring without a `2^32`/`2^48` LUT:** Unlike `E8` (`65,536`-entry LUT), `BW16` needs factored scoring or the `0.019–0.020 µs/vec` fused Triton decode cost.
@@ -156,6 +172,7 @@ benchmarks/
 ├── gpu_diag_step3_16_17_18.py              # #18 clean k3v2 VRAM, #17 gap ablation, #16 L1/pos0 spikes
 ├── gpu_step4_kv_factorial_and_l0l1.py      # #14 clean fixed-V K factorial & #19 L0/L1/sink/centerK*
 ├── gpu_step5_kivi_and_heldout_s49_s144.py  # #11 real packed KIVI & #12/#9 disjoint S49..S144 confirmation
+├── gpu_step6_cached_longctx_and_niah.py    # #7 real cached 32K (use_cache=True) & #8 108-trial NIAH
 ├── gpu_packed_nslice_k2k3.py               # N=48 paired k2v2 & k3v2 benchmark (fixed in advance)
 ├── gpu_e8p_65536_k2v2_eval.py              # Post-hoc E8P-65536 reimplementation (10.47 dB, K&V)
 ├── gpu_spherical_shell_k2k3.py             # Post-hoc oracle* spherical E8 (R2<=44) & BW16 (R2<=52/212)
